@@ -184,6 +184,36 @@ async function handlePaymentTest(request,env){
   }catch{return pilotPage("تعذر تشغيل اختبار الدفع. راجع سجل الخادم.",503)}
 }
 
+
+function liveTronForm(message="",status=200){
+ return pilotPage('<h2>اختبار الاتصال الحي بشبكة TRON</h2><p>قراءة فقط من الشبكة العامة، دون تحويل أو تحصيل أموال.</p><p>'+esc(message)+'</p><form method="post" action="/tron-live-test">'+ownerField+'<button>فحص الشبكة الآن</button></form>',status);
+}
+async function handleTronLiveTest(request,env){
+ const url=new URL(request.url);
+ if(url.hostname!==officialHost)return new Response("Use the official domain",{status:403});
+ if(request.method==="GET")return liveTronForm();
+ if(request.method!=="POST")return liveTronForm("طريقة غير مسموحة.",405);
+ const origin=request.headers.get("Origin"),site=request.headers.get("Sec-Fetch-Site");
+ if(site==="cross-site"||(origin!==url.origin&&!((origin===null||origin==="null")&&site==="same-origin")))return liveTronForm("افتح الصفحة مباشرة في Chrome.",403);
+ if(!env.MAIL_TEST_TOKEN||env.MAIL_TEST_TOKEN.length<24)return liveTronForm("إعدادات الاختبار غير مكتملة.",503);
+ const form=await smallForm(request),token=form?.get("token")||"";
+ if(token.length>200||!await tokenMatches(token,env.MAIL_TEST_TOKEN))return liveTronForm("رمز المالك غير صحيح.",403);
+ const headers={"Content-Type":"application/json"};
+ if(env.TRON_GRID_API_KEY)headers["TRON-PRO-API-KEY"]=env.TRON_GRID_API_KEY;
+ try{
+   const res=await fetch("https://api.trongrid.io/walletsolidity/getnowblock",{method:"POST",headers,body:"{}",signal:AbortSignal.timeout(10000)});
+   if(!res.ok)return liveTronForm("رفض مزود الشبكة الاستعلام (HTTP "+res.status+"). راجع مفتاح TronGrid وحدود الخدمة.",502);
+   const block=await res.json(),raw=block.block_header?.raw_data;
+   if(!Number.isSafeInteger(raw?.number)||raw.number<=0||!Number.isSafeInteger(raw?.timestamp)||Math.abs(Date.now()-raw.timestamp)>300000||!hex64(block.blockID))return liveTronForm("وصل رد غير مكتمل أو غير حديث من مزود الشبكة.",502);
+   const sample=Array.isArray(block.transactions)?block.transactions.find(tx=>hex64(tx?.txID)&&tx.raw_data?.contract?.some(c=>c.type==="TriggerSmartContract")):null;
+   const base='<h2>نجح الاتصال الحي بكتلة مؤكدة</h2><p>رقم الكتلة: '+esc(raw.number)+'</p><p>وقت الكتلة UTC: <span dir="ltr">'+esc(new Date(raw.timestamp).toISOString())+'</span></p>';
+   if(!sample)return pilotPage(base+'<p>لا توجد معاملة عقد ذكي مناسبة في هذه الكتلة. اختبار قراءة الإيصال لم يكتمل.</p><p><a href="/tron-live-test">إعادة الفحص</a></p>');
+   const receipt=await fetchSolidReceipt(sample.txID,env);
+   if(receipt?.id?.toLowerCase()!==sample.txID.toLowerCase()||receipt.blockNumber!==raw.number)return pilotPage(base+'<p>لم تتطابق بيانات إيصال المعاملة مع الكتلة؛ لم ينجح اختبار قراءة الإيصال.</p><p><a href="/tron-live-test">إعادة الفحص</a></p>',502);
+   return pilotPage(base+'<h2>نجحت قراءة إيصال معاملة حقيقية مؤكدة</h2><p>معاملة عامة مختارة من الكتلة، وليست دفعة للمشروع.</p><p dir="ltr" style="overflow-wrap:anywhere">'+esc(sample.txID)+'</p><p>نتيجة التنفيذ: '+esc(receipt.receipt?.result||"غير محددة")+'</p><p>لم تُسجل أي مدفوعات. لا يزال إثبات ملكية محفظة المشتري وربط الدفع بالطلب والتسليم مطلوباً.</p>');
+ }catch{return liveTronForm("تعذر إكمال الاتصال أو قراءة الإيصال من TronGrid. تحقق من حالة الخدمة والمفتاح.",503)}
+}
+
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async fetch(request, env) {
@@ -193,6 +223,7 @@ export default {
     if (path === "/checkout-test") return joinPilot(request,env);
     if (path === "/security-test") return handleSecurityTest(request,env);
     if (path === "/payment-test") return handlePaymentTest(request,env);
+    if (path === "/tron-live-test") return handleTronLiveTest(request,env);
     if (path === "/api/status" && ["GET", "HEAD"].includes(request.method)) {
       let databaseReady = false;
       try {
@@ -200,7 +231,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.13", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.14", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
