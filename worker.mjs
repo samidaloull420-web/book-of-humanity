@@ -2003,6 +2003,27 @@ async function handleHumanityLaunchAdmin(request,env){
  return pilotPage('<h2>جاهزية الإطلاق — فحص الإعدادات</h2><ul>'+checks.map(([label,ok])=>'<li>'+(ok?'✓ ':'✗ ')+esc(label)+'</li>').join("")+'</ul><p>هذا فحص إعدادات، وليس اختبار دفع حقيقي أو تحققاً قانونياً. لا تغيّر مفاتيح التفعيل قبل اعتماد الشروط واختبار دورة الدفع والسحب والتسليم.</p>'+formHTML);
 }
 
+function humanityCampaignPrice(startUTC,now=Date.now()){
+ const durationDays=30,dayMs=86400000;
+ const base={currency:"USDT",network:"TRC20",durationDays,firstDayUSDT:1,lastDayUSDT:30,paymentEnabled:false};
+ if(typeof startUTC!=="string"||!/^\d{4}-\d{2}-\d{2}T00:00:00Z$/.test(startUTC)||!Number.isFinite(now))return {...base,state:"unscheduled",startUTC:null,endUTC:null,day:null,priceUSDT:null,nextChangeUTC:null};
+ const start=Date.parse(startUTC);
+ if(!Number.isFinite(start)||new Date(start).toISOString()!==startUTC.replace("Z",".000Z"))return {...base,state:"unscheduled",startUTC:null,endUTC:null,day:null,priceUSDT:null,nextChangeUTC:null};
+ const end=start+durationDays*dayMs,dates={startUTC,endUTC:new Date(end).toISOString()};
+ if(now<start)return {...base,...dates,state:"upcoming",day:null,priceUSDT:null,nextChangeUTC:startUTC};
+ if(now>=end)return {...base,...dates,state:"ended",day:null,priceUSDT:null,nextChangeUTC:null};
+ const day=1+Math.floor((now-start)/dayMs);
+ return {...base,...dates,state:"scheduled-preview",day,priceUSDT:day,amountMicrousd:day*1000000,nextChangeUTC:new Date(start+day*dayMs).toISOString()};
+}
+function humanityCampaignInfo(request,env){
+ if(new URL(request.url).hostname!==officialHost)return humanityRegistrationJSON({error:"official-domain-required"},403);
+ if(!["GET","HEAD"].includes(request.method))return humanityRegistrationJSON({error:"method-not-allowed"},405);
+ // No date is configured by default. An approved future schedule does not enable sales.
+ const info=humanityCampaignPrice(env.HUMANITY_CAMPAIGN_START_UTC);
+ const response=humanityRegistrationJSON({...info,serverUTC:new Date().toISOString()});
+ return request.method==="HEAD"?new Response(null,{headers:response.headers,status:response.status}):response;
+}
+
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async scheduled(controller,env,ctx){
@@ -2035,6 +2056,7 @@ export default {
     if (path === "/gateway-readiness") return handleNPReadiness(request,env);
     if (path === "/gateway-order-pilot") return handleNPOwnerOrder(request,env);
     if (path === npIPNPath) return handleNPIPN(request,env);
+    if (path === "/api/campaign") return humanityCampaignInfo(request,env);
     if (path === "/launch-admin") return handleHumanityLaunchAdmin(request,env);
     if (path === "/fulfillment-admin") return handleHumanityFulfillmentAdmin(request,env);
     if (path === "/checkout") return humanityCheckoutWeb(request,env);
@@ -2054,7 +2076,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.52", mode: "preview", checkoutEnabled: false, paymentGateway: "retired", directPaymentEnabled: false, pricing: {model:"daily",durationDays:30,firstDayUSDT:1,dailyIncreaseUSDT:1,lastDayUSDT:30,startUTC:null}, databaseReady
+        service: "book-of-humanity", version: "0.53", mode: "preview", checkoutEnabled: false, paymentGateway: "retired", directPaymentEnabled: false, pricing: humanityCampaignPrice(env.HUMANITY_CAMPAIGN_START_UTC), databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
