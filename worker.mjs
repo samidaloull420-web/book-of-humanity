@@ -1,3 +1,4 @@
+import { matchDedicatedReceipt } from "./dedicated-payments.mjs";
 import { keccak256, toUtf8Bytes, recoverAddress, SigningKey, getBytes, encodeBase58, decodeBase58, toBeHex } from "ethers";
 async function tokenMatches(input, expected) {
   const encoder = new TextEncoder();
@@ -881,6 +882,101 @@ async function handleUniversalPay(request,env){
  }catch{try{await db.prepare("DELETE FROM universal_demo_claims WHERE run_id=?").bind(run).run()}catch{}return universalForm(id,"تعذر إكمال اختبار الدفع متعدد المحافظ. راجع سجل الخادم.",503)}
 }
 
+
+// Dedicated-address settlement rehearsal. All addresses and receipts are synthetic.
+// Tables are separate from production. No real deposit address, signer or transfer is exposed.
+async function dedicatedDemoSchema(db){
+ await db.batch([
+  db.prepare("CREATE TABLE IF NOT EXISTS dedicated_demo_invoices (id TEXT PRIMARY KEY,run_id TEXT NOT NULL,draft_ref TEXT NOT NULL,destination_hex TEXT NOT NULL UNIQUE,amount_microusd INTEGER NOT NULL CHECK(amount_microusd=10000000),issued_at INTEGER NOT NULL,expires_at INTEGER NOT NULL CHECK(expires_at>issued_at),status TEXT NOT NULL CHECK(status IN ('unpaid','partial','paid','review')),received INTEGER NOT NULL DEFAULT 0,mode TEXT NOT NULL CHECK(mode='test'),UNIQUE(run_id,draft_ref),UNIQUE(id,destination_hex))"),
+  db.prepare("CREATE TABLE IF NOT EXISTS dedicated_demo_events (event_id TEXT PRIMARY KEY,invoice_id TEXT NOT NULL,destination_hex TEXT NOT NULL,txid TEXT NOT NULL,log_index INTEGER NOT NULL,amount INTEGER NOT NULL CHECK(amount>0 AND amount<=1000000000000),block_time INTEGER NOT NULL,UNIQUE(txid,log_index),FOREIGN KEY(invoice_id,destination_hex) REFERENCES dedicated_demo_invoices(id,destination_hex))"),
+  db.prepare("CREATE INDEX IF NOT EXISTS dedicated_demo_event_invoice ON dedicated_demo_events(invoice_id)"),
+  db.prepare("CREATE TABLE IF NOT EXISTS dedicated_demo_entitlements (invoice_id TEXT PRIMARY KEY REFERENCES dedicated_demo_invoices(id),delivery_state TEXT NOT NULL CHECK(delivery_state='pending_test'),certificate_ref TEXT NOT NULL UNIQUE)")
+ ]);
+}
+async function applyDedicatedDemo(db,invoice,receipt,txid){
+ const match=matchDedicatedReceipt(receipt,invoice,txid);
+ if(!["exact","partial","early-review","late-review","excess-review"].includes(match.status)||!match.events.length||match.events.length>20||match.events.some(e=>e.amount_microusd>1000000000000))return {applied:false,reason:match.status};
+ // Atomic event ingestion and recomputation. A repeated transaction cannot increase the total.
+ const statements=match.events.map(e=>db.prepare("INSERT OR IGNORE INTO dedicated_demo_events(event_id,invoice_id,destination_hex,txid,log_index,amount,block_time) SELECT ?,id,destination_hex,?,?,?,? FROM dedicated_demo_invoices WHERE id=? AND destination_hex=? AND mode='test' AND issued_at=? AND expires_at=?").bind(e.event_id,e.txid,e.log_index,e.amount_microusd,e.block_time,invoice.id,e.destination_hex,invoice.issued_at,invoice.expires_at));
+ statements.push(
+  db.prepare("UPDATE dedicated_demo_invoices SET received=COALESCE((SELECT SUM(amount) FROM dedicated_demo_events WHERE invoice_id=dedicated_demo_invoices.id),0) WHERE id=? AND mode='test'").bind(invoice.id),
+  db.prepare("UPDATE dedicated_demo_invoices SET status=CASE WHEN EXISTS(SELECT 1 FROM dedicated_demo_events WHERE invoice_id=dedicated_demo_invoices.id AND (block_time<issued_at OR block_time>expires_at)) OR received>amount_microusd THEN 'review' WHEN received=amount_microusd THEN 'paid' WHEN received>0 THEN 'partial' ELSE 'unpaid' END WHERE id=? AND mode='test'").bind(invoice.id),
+  db.prepare("INSERT OR IGNORE INTO dedicated_demo_entitlements(invoice_id,delivery_state,certificate_ref) SELECT id,'pending_test',? FROM dedicated_demo_invoices WHERE id=? AND mode='test' AND status='paid'").bind("TEST-"+invoice.id,invoice.id)
+ );
+ await db.batch(statements);
+ const row=await db.prepare("SELECT status,received FROM dedicated_demo_invoices WHERE id=? AND mode='test'").bind(invoice.id).first();
+ return {applied:true,...row};
+}
+function dedicatedDemoForm(id="",message="",status=200){
+ return pilotPage('<h2>اختبار الفواتير بعناوين مستقلة</h2><p>السعر ثابت 10 USDT. لا يلزم توقيع ولا عنوان للمرسل. جميع العناوين والإيصالات في هذا الاختبار اصطناعية وغير قابلة للدفع.</p><p>'+esc(message)+'</p><form method="post" action="/dedicated-pay-test">'+ownerField+'<label>رقم الطلب التجريبي<input name="draft" dir="ltr" value="'+esc(uuidFormat.test(id)?id:"")+'" maxlength="36" required></label><button>اختبار الفواتير والتسوية الآلية</button></form>',status);
+}
+async function handleDedicatedDemo(request,env){
+ const url=new URL(request.url);
+ if(url.hostname!==officialHost)return new Response("Use the official domain",{status:403});
+ if(request.method==="GET")return dedicatedDemoForm(url.searchParams.get("draft")||"");
+ if(request.method!=="POST")return dedicatedDemoForm("","طريقة غير مسموحة.",405);
+ const origin=request.headers.get("Origin"),site=request.headers.get("Sec-Fetch-Site");
+ if(site==="cross-site"||(origin!==url.origin&&!((origin===null||origin==="null")&&site==="same-origin")))return dedicatedDemoForm("","افتح الصفحة مباشرة في المتصفح.",403);
+ if(!env.DB||!env.MAIL_TEST_TOKEN||!env.MAIL_TEST_TO||env.MAIL_TEST_TOKEN.length<24)return dedicatedDemoForm("","إعدادات الاختبار غير مكتملة.",503);
+ const form=await smallForm(request),token=form?.get("token")||"";
+ if(token.length>200||!await tokenMatches(token,env.MAIL_TEST_TOKEN))return dedicatedDemoForm("","رمز المالك غير صحيح.",403);
+ const id=(form.get("draft")||"").trim().toLowerCase(),db=env.DB,run=crypto.randomUUID();
+ if(!uuidFormat.test(id))return dedicatedDemoForm("","رقم الطلب غير صالح.",400);
+ let created=false;
+ async function cleanup(){
+  await db.batch([
+   db.prepare("DELETE FROM dedicated_demo_entitlements WHERE invoice_id IN (SELECT id FROM dedicated_demo_invoices WHERE run_id=?)").bind(run),
+   db.prepare("DELETE FROM dedicated_demo_events WHERE invoice_id IN (SELECT id FROM dedicated_demo_invoices WHERE run_id=?)").bind(run),
+   db.prepare("DELETE FROM dedicated_demo_invoices WHERE run_id=?").bind(run)
+  ]);
+ }
+ try{
+  const draft=await db.prepare("SELECT id,email FROM registration_demo_drafts WHERE id=? AND status='verified_test_draft'").bind(id).first();
+  if(!draft||draft.email!==env.MAIL_TEST_TO.trim().toLowerCase())return dedicatedDemoForm(id,"لا يوجد طلب تجريبي موثق.",404);
+  await dedicatedDemoSchema(db);created=true;
+  const now=Date.now();
+  // Hash fixtures are NOT wallets. Never render or use as actual deposit addresses.
+  const make=async n=>({id:run+"-"+n,draft_ref:n===1?id:run+"-fixture-"+n,destination_hex:(await hashCode("SYNTHETIC-ONLY:"+run+":"+n)).slice(0,40),amount_microusd:10000000,issued_at:now-1000,expires_at:now+3600000});
+  const [a,b,c,d]=await Promise.all([1,2,3,4].map(make));
+  const insert=o=>db.prepare("INSERT OR IGNORE INTO dedicated_demo_invoices(id,run_id,draft_ref,destination_hex,amount_microusd,issued_at,expires_at,status,mode) VALUES(?,?,?,?,?,?,?,'unpaid','test')").bind(o.id,run,o.draft_ref,o.destination_hex,o.amount_microusd,o.issued_at,o.expires_at);
+  const starts=await db.batch([insert(a),insert(b),insert(c),insert(d),insert({...b,id:run+"-duplicate-address",draft_ref:run+"-duplicate-address",destination_hex:a.destination_hex}),insert({...a,id:run+"-duplicate-draft",destination_hex:randomHex(20)})]);
+  const topic=x=>"0".repeat(24)+x;
+  const log=(from,to,amount)=>({address:usdtContractHex,topics:[transferTopic,topic(from),topic(to)],data:BigInt(amount).toString(16).padStart(64,"0")});
+  const receipt=async(n,logs,time=now)=>({id:await hashCode("SYNTHETIC-RECEIPT:"+run+":"+n),blockNumber:1,blockTimeStamp:time,receipt:{result:"SUCCESS"},log:logs});
+  const p=await receipt(1,[log("b".repeat(40),a.destination_hex,4000000)]),q=await receipt(2,[log("c".repeat(40),a.destination_hex,6000000),log("c".repeat(40),b.destination_hex,10000000)]);
+  const checks=[
+   ["إنشاء أربع فواتير مستقلة بالسعر نفسه دون توقيع",starts.slice(0,4).every(x=>Number(x.meta?.changes)===1)],
+   ["منع تكرار عنوان الاستقبال",Number(starts[4].meta?.changes)===0],
+   ["منع فاتورتين للطلب نفسه داخل الاختبار",Number(starts[5].meta?.changes)===0],
+   ["رفض إيصال عنوان مختلف",!(await applyDedicatedDemo(db,b,p,p.id)).applied]
+  ];
+  const partial=await applyDedicatedDemo(db,a,p,p.id);
+  checks.push(["تسجيل دفعة جزئية 4 USDT دون اعتبارها مدفوعة",partial.status==="partial"&&partial.received===4000000]);
+  const noRight=await db.prepare("SELECT COUNT(*) AS n FROM dedicated_demo_entitlements WHERE invoice_id=?").bind(a.id).first();
+  checks.push(["عدم منح حق التسليم قبل اكتمال الدفع",Number(noRight.n)===0]);
+  const repeated=await applyDedicatedDemo(db,a,p,p.id);
+  checks.push(["رفض زيادة الرصيد عند إعادة الإيصال نفسه",repeated.received===4000000]);
+  const race=await Promise.all([applyDedicatedDemo(db,a,q,q.id),applyDedicatedDemo(db,a,q,q.id),applyDedicatedDemo(db,b,q,q.id)]);
+  const results=await db.prepare("SELECT id,status,received FROM dedicated_demo_invoices WHERE id IN (?,?)").bind(a.id,b.id).all();
+  checks.push(["قبول تكملة المبلغ من مرسل مختلف",results.results.some(x=>x.id===a.id&&x.status==="paid"&&x.received===10000000)]);
+  checks.push(["معاملة منصة مجمعة تسدد فاتورتين مستقلتين",results.results.some(x=>x.id===b.id&&x.status==="paid"&&x.received===10000000)]);
+  const rights=await db.prepare("SELECT COUNT(*) AS n FROM dedicated_demo_entitlements WHERE invoice_id IN (?,?)").bind(a.id,b.id).first();
+  checks.push(["تسوية متزامنة دون تكرار حقوق التسليم",race.every(x=>x.applied)&&Number(rights.n)===2]);
+  const late=await receipt(3,[log("b".repeat(40),c.destination_hex,10000000)],c.expires_at+1);
+  const excess=await receipt(4,[log("b".repeat(40),d.destination_hex,11000000)]);
+  const [l,e]=await Promise.all([applyDedicatedDemo(db,c,late,late.id),applyDedicatedDemo(db,d,excess,excess.id)]);
+  checks.push(["حفظ دفعة متأخرة للمراجعة دون فقدها",l.status==="review"&&l.received===10000000]);
+  checks.push(["حفظ دفعة زائدة للمراجعة دون فقدها",e.status==="review"&&e.received===11000000]);
+  const rejectedRights=await db.prepare("SELECT COUNT(*) AS n FROM dedicated_demo_entitlements WHERE invoice_id IN (?,?)").bind(c.id,d.id).first();
+  checks.push(["عدم منح حقوق تسليم للدفعات المتأخرة والزائدة",Number(rejectedRights.n)===0]);
+  const distinct=await db.prepare("SELECT COUNT(*) AS n FROM dedicated_demo_events WHERE invoice_id IN (?,?,?,?)").bind(a.id,b.id,c.id,d.id).first();
+  checks.push(["خمس سجلات تحويل فقط دون تكرار",Number(distinct.n)===5]);
+  await cleanup();created=false;
+  const count=checks.filter(x=>x[1]).length;
+  return pilotPage('<h2>نتيجة اختبار الفواتير المستقلة: '+count+' / '+checks.length+'</h2><p>السعر لكل فاتورة: 10 USDT</p><ul>'+checks.map(([label,ok])=>'<li>'+(ok?'✓ ':'✗ ')+esc(label)+'</li>').join("")+'</ul><p>تم تنظيف سجلات التجربة. لا عناوين قابلة للدفع أو تحويل حقيقي أو إصدار وثائق نهائية. بقي تجهيز مصدر العناوين الحقيقي الآمن وآلية تجميع الأموال ومراقبة الشبكة. لم يفتح البيع.</p>',count===checks.length?200:500);
+ }catch{if(created)try{await cleanup()}catch{}return dedicatedDemoForm(id,"تعذر إكمال اختبار الفواتير. راجع سجل الخادم.",503)}
+}
+
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async fetch(request, env) {
@@ -900,6 +996,7 @@ export default {
     if (path === "/register-pilot") return handleRegistrationPilot(request,env);
     if (path === "/draft-wallet-pilot") return handleDraftWallet(request,env);
     if (path === "/universal-pay-test") return handleUniversalPay(request,env);
+    if (path === "/dedicated-pay-test") return handleDedicatedDemo(request,env);
     if (path === "/register") return new Response("Registration is not open. No payments are accepted.",{status:503,headers:{"Cache-Control":"no-store","Content-Type":"text/plain; charset=utf-8"}});
     if (path === "/wallet-pilot.js" && request.method==="GET" && new URL(request.url).hostname===officialHost) return new Response(walletPilotJS,{headers:{"Content-Type":"application/javascript; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     if (path === "/api/status" && ["GET", "HEAD"].includes(request.method)) {
@@ -909,7 +1006,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.24", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.25", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
