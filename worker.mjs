@@ -1438,6 +1438,32 @@ async function npOwnerPDFDispatch(env,row){
  return state;
 }
 
+
+// Bilingual print-layout samples, intentionally independent from payment and real customer data.
+// Browser print uses native Unicode shaping. Not an automatic server-side PDF renderer.
+function humanityPrintSample(kind,lang){
+ const ar=lang==="ar";
+ const t=(en,arabic)=>ar?arabic:en;
+ const headings={certificate:t("Certificate of Participation","شهادة مشاركة"),page:t("A Message to Humanity","رسالة إلى البشرية"),cover:t("Your Personal Edition","إصدارك الشخصي")};
+ const name=t("Noor Ahmad","نور أحمد"),country=t("Palestine","فلسطين");
+ const message=t("Let our differences be a reason to understand one another, not a reason to turn away. May the next generation inherit a world where dignity, compassion and hope belong to everyone.","لتكن اختلافاتنا سبباً لفهم بعضنا بعضاً، لا سبباً للابتعاد. ليرث الجيل القادم عالماً تكون فيه الكرامة والرحمة والأمل حقاً لكل إنسان.");
+ const title=headings[kind];
+ const content=kind==="certificate"?'<div class="seal" aria-hidden="true">✦</div><h1>'+esc(title)+'</h1><p class="intro">'+esc(t("A personal place in a shared record of human voices.","مكان شخصي في سجل مشترك لأصوات البشر."))+'</p><h2 dir="auto">'+esc(name)+'</h2><p class="country" dir="auto">'+esc(country)+'</p><p class="copy">'+esc(t("This design sample illustrates the planned participation certificate for the Founding Edition. It does not certify an actual purchase or publication.","يوضح هذا النموذج تصميم شهادة المشاركة المخطط لها في الإصدار التأسيسي، ولا يثبت شراءً أو نشراً فعلياً."))+'</p>':kind==="page"?'<div class="seal" aria-hidden="true">✦</div><h1>'+esc(title)+'</h1><h2 dir="auto">'+esc(name)+'</h2><p class="country" dir="auto">'+esc(country)+'</p><div class="rule"></div><p class="message" dir="auto">'+esc(message)+'</p>':'<div class="seal" aria-hidden="true">✦</div><h1>'+esc(t("THE BOOK OF HUMANITY","كتاب البشرية"))+'</h1><p class="intro">'+esc(t("FOUNDING EDITION · 2026–2027","الإصدار التأسيسي · 2026–2027"))+'</p><div class="rule"></div><p class="country">'+esc(t("PERSONAL EDITION FOR","إصدار شخصي لـ"))+'</p><h2 dir="auto">'+esc(name)+'</h2><p class="country" dir="auto">'+esc(country)+'</p>';
+ const links=["certificate","page","cover"].map(k=>'<a '+(k===kind?'aria-current="page" ':'')+'href="/document-preview?kind='+k+'&amp;lang='+lang+'">'+esc(headings[k])+'</a>').join("");
+ const alt=ar?"en":"ar";
+ return '<!doctype html><html lang="'+lang+'" dir="'+(ar?"rtl":"ltr")+'"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>'+esc(title)+' | The Book of Humanity</title><style>'+
+ ':root{color-scheme:light;--gold:#92703b;--ink:#142630;--paper:#fcf7e9}*{box-sizing:border-box}body{margin:0;background:#101923;color:#f8f2e5;font:16px/1.65 system-ui,sans-serif}.toolbar{max-width:794px;margin:auto;padding:18px}.toolbar h2{font-size:20px;margin:0}.toolbar p{font-size:14px;color:#d5d9df}.nav{display:flex;gap:8px;flex-wrap:wrap}.nav a{color:#f8f2e5;text-decoration:none;border:1px solid #bca16e;padding:7px 12px;border-radius:6px}.nav a[aria-current]{background:#e5ca91;color:#142630}.sheet{position:relative;isolation:isolate;width:210mm;min-height:297mm;max-width:calc(100vw - 20px);margin:0 auto 24px;background:var(--paper);color:var(--ink);padding:19mm 15mm 23mm;text-align:center;display:flex;flex-direction:column;border:1px solid #aa905d;overflow-wrap:anywhere}.sheet:before{content:"";position:absolute;inset:8mm;border:1.4px solid #a88a54;pointer-events:none;z-index:-1}.sheet:after{content:"";position:absolute;inset:10mm;border:1px solid #c9b48b;pointer-events:none;z-index:-1}.brand{font:700 12px/1.5 Georgia,serif;letter-spacing:2px;color:var(--gold)}.edition{font-size:11px;color:var(--gold);letter-spacing:1px}.content{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:13mm 0}.seal{font:50px/1 Georgia,serif;color:var(--gold);margin:0 0 12mm}h1,h2{font-family:Georgia,"Noto Naskh Arabic","Arial",serif;line-height:1.3;margin:0}h1{font-size:clamp(26px,5vw,44px);max-width:100%}.sheet h2{font-size:clamp(24px,4vw,36px);margin:8mm 0 0}.intro,.copy,.message{max-width:100%;margin:5mm auto;font-size:18px}.copy{max-width:55ch}.message{white-space:pre-wrap;text-align:start;line-height:1.9;max-width:55ch;font-size:21px;unicode-bidi:plaintext}.country{font-size:15px;color:var(--gold);margin:2mm 0}.rule{height:1px;width:65%;background:#bca16e;margin:6mm auto}.footer{font-size:11px;color:#6d542d}.mark{border-top:1px solid #bca16e;margin-top:4mm;padding-top:4mm;font-size:12px;font-weight:700}.cover{background:#152b35;color:#f5e8ca;--gold:#e5ca91}.cover .footer{color:#e5ca91}.cover h1{font-size:clamp(32px,6vw,55px)}.cover .seal{font-size:75px}.cover .content{padding-top:0}.sheet[lang=ar] .brand{letter-spacing:0}.sheet[lang=ar] h1,.sheet[lang=ar] h2{font-family:"Noto Naskh Arabic",Arial,sans-serif}.sheet[lang=ar] .message{font-family:"Noto Naskh Arabic",Arial,sans-serif}@media(max-width:700px){.sheet{min-height:135vw;padding:30px 22px 35px}.sheet:before{inset:9px}.sheet:after{inset:13px}.content{padding:30px 0}.seal{margin-bottom:16px}.intro,.copy,.message{font-size:16px}.sheet h2{margin-top:18px}.rule{margin:12px auto}}@page{size:A4;margin:0}@media print{html,body{margin:0;background:white}.toolbar{display:none}.sheet{width:210mm;height:297mm;min-height:297mm;max-width:none;margin:0;border:0;padding:19mm 15mm 23mm;print-color-adjust:exact;-webkit-print-color-adjust:exact;break-inside:avoid}.sheet:before{inset:8mm}.sheet:after{inset:10mm}.content{padding:13mm 0}.sheet h1{font-size:38px}.sheet h2{font-size:32px;margin-top:8mm}.intro,.copy{font-size:18px}.message{font-size:20px}.seal{margin-bottom:12mm}}'+
+ '</style></head><body><header class="toolbar"><h2>'+esc(t("Document design preview","معاينة تصميم الوثائق"))+'</h2><p>'+esc(t("Sample data only. To create a local PDF, use your browser’s Print / Save as PDF option. No payment, publication or final document is issued.","بيانات نموذجية فقط. لإنشاء PDF محلي استخدم خيار الطباعة أو الحفظ بصيغة PDF في المتصفح. لا دفع أو نشر أو إصدار وثيقة نهائية."))+'</p><nav class="nav">'+links+'<a href="/document-preview?kind='+kind+'&amp;lang='+alt+'">'+esc(ar?"English":"العربية")+'</a></nav></header><main class="sheet '+(kind==="cover"?"cover":"")+'" lang="'+lang+'"><div class="brand">THE BOOK OF HUMANITY</div><div class="edition">FOUNDING EDITION · 2026–2027</div><div class="content">'+content+'</div><div class="footer">'+esc(t("One humanity. One hope. One future.","بشرية واحدة. أمل واحد. مستقبل واحد."))+'<div class="mark">'+esc(t("DESIGN SAMPLE · NOT VALID FOR PUBLICATION","نموذج تصميم · غير صالح للنشر"))+'</div></div></main></body></html>';
+}
+function handleHumanityPrintPreview(request){
+ const url=new URL(request.url);
+ if(url.hostname!==officialHost)return new Response("Official domain required",{status:403});
+ if(!["GET","HEAD"].includes(request.method))return new Response("Method not allowed",{status:405});
+ const kind=url.searchParams.get("kind")||"certificate",lang=url.searchParams.get("lang")||"ar";
+ if(!["certificate","page","cover"].includes(kind)||!["ar","en"].includes(lang))return new Response("Invalid preview selection",{status:400});
+ return new Response(request.method==="HEAD"?null:humanityPrintSample(kind,lang),{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Robots-Tag":"noindex, nofollow","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"}});
+}
+
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async fetch(request, env) {
@@ -1460,6 +1486,7 @@ export default {
     if (path === "/dedicated-pay-test") return handleDedicatedDemo(request,env);
     if (path === "/address-source-test") return handleAddressDemo(request,env);
     if (path === "/sweep-cost") return handleFeeAssessment(request,env);
+    if (path === "/document-preview") return handleHumanityPrintPreview(request);
     if (path === "/gateway-check") return handleGatewayCheck(request,env);
     if (path === "/gateway-ipn-test") return handleNPIPNTest(request,env);
     if (path === "/gateway-readiness") return handleNPReadiness(request,env);
@@ -1474,7 +1501,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.34", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.35", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
