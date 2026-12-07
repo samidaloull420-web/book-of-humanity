@@ -2141,16 +2141,21 @@ async function handleHumanityLaunchAdmin(request,env){
  const form=await smallForm(request),token=form?.get("token")||"";
  if(!env.MAIL_TEST_TOKEN||token.length>200||!await tokenMatches(token,env.MAIL_TEST_TOKEN))return pilotPage("رمز غير صحيح",403);
  const checks=[
- ["قاعدة البيانات",!!env.DB],["مفتاح بوابة الدفع",!!env.NOWPAYMENTS_API_KEY],["توقيع إشعارات الدفع",!!env.NOWPAYMENTS_IPN_SECRET],["البريد",!!env.RESEND_API_KEY],["الحماية",!!env.TURNSTILE_SECRET_KEY],["محرك الوثائق",!!env.BROWSER],
- ["اعتماد الأهلية والسحب (إعداد يدوي، ليس إثباتاً مستقلاً)",env.HUMANITY_MERCHANT_APPROVAL==="verified-merchant-and-withdrawal"],
- ["الشروط النهائية وإعداد التسجيل",humanityRegistrationApproved(env)],
- ["التسوية الدورية",env.HUMANITY_RECONCILIATION_OPEN==="approved-reconciliation"],
- ["تشغيل التسليم",humanityFulfillmentApproved(env)],
- ["بوابة الدفع السابقة: متوقفة بطلب المالك",!humanityCheckoutApproved(env)],["التحصيل المباشر: غير مفعّل بانتظار المراجعة القانونية",false]
+ ["قاعدة البيانات",!!env.DB],["البريد — وجود المفتاح فقط",!!env.RESEND_API_KEY],["الحماية — وجود المفتاح فقط",!!env.TURNSTILE_SECRET_KEY],["محرك الوثائق — وجود الربط فقط",!!env.BROWSER],
+ ["بوابة NOWPayments السابقة متوقفة",!humanityCheckoutApproved(env)],
+ ["شروط البيع والنشر باللغتين وإعداد التسجيل",humanityLegacyRegistrationConfigured(env)],
+ ["اعتماد قانونية التحصيل والسحب — إعداد يدوي وليس إثباتاً مستقلاً",env.HUMANITY_MERCHANT_APPROVAL==="verified-merchant-and-withdrawal"],
+ ["موعد الحملة معرّف",humanityCampaignPrice(env.HUMANITY_CAMPAIGN_START_UTC).state!=="unscheduled"],
+ ["تفعيل التسجيل المباشر",humanityDirectRegistrationApproved(env)],
+ ["تفعيل التحصيل المباشر",humanityDirectCheckoutApproved(env)],
+ ["تفعيل تسليم الوثائق المباشر",humanityDirectFulfillmentApproved(env)],
+ ["التسوية الدورية المباشرة — لم تعتمد بعد",false]
  ];
- let schema=false;
- try{await humanityCommercialSchema(env.DB);await humanityCheckoutSchema(env.DB);schema=true}catch{}
- checks.push(["إنشاء جداول المعاملات التجارية",schema]);
+ let schema=false,wallet=false,tron=false;
+ try{await humanityDirectRegistrationSchema(env.DB);schema=true}catch{}
+ try{watchOnlyTronNode(env.HUMANITY_DIRECT_WALLET_XPUB);wallet=true}catch{}
+ tron=!!env.TRON_GRID_API_KEY;
+ checks.push(["إنشاء جداول التسجيل والفواتير والتسليم الجديدة",schema],["مفتاح اشتقاق العناوين العام — صحة البنية فقط، لا يثبت السيطرة على الأموال",wallet],["مفتاح مزود قراءة شبكة TRON — وجوده فقط",tron]);
  return pilotPage('<h2>جاهزية الإطلاق — فحص الإعدادات</h2><ul>'+checks.map(([label,ok])=>'<li>'+(ok?'✓ ':'✗ ')+esc(label)+'</li>').join("")+'</ul><p>هذا فحص إعدادات، وليس اختبار دفع حقيقي أو تحققاً قانونياً. لا تغيّر مفاتيح التفعيل قبل اعتماد الشروط واختبار دورة الدفع والسحب والتسليم.</p>'+formHTML);
 }
 
@@ -2218,7 +2223,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.53", mode: "preview", checkoutEnabled: false, paymentGateway: "retired", directPaymentEnabled: false, pricing: humanityCampaignPrice(env.HUMANITY_CAMPAIGN_START_UTC), databaseReady
+        service: "book-of-humanity", version: "0.54", mode: "preview", checkoutEnabled: false, paymentGateway: "retired", directPaymentEnabled: false, pricing: humanityCampaignPrice(env.HUMANITY_CAMPAIGN_START_UTC), databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
