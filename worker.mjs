@@ -1224,6 +1224,69 @@ async function handleNPIPNTest(request,env){
  }catch{return npIPNTestForm("تعذر تنفيذ اختبار التوقيع.",503)}
 }
 
+
+// Provider settlement policy. Only a server-authenticated GET payment response may be passed here; an IPN alone cannot authorize delivery.
+function npMicro(value){
+ if(typeof value!=="number"&&typeof value!=="string")return null;
+ const raw=String(value);
+ if(!/^\d{1,9}(?:\.\d{1,6})?$/.test(raw))return null;
+ const [whole,fraction=""]=raw.split(".");
+ return Number(whole)*1000000+Number(fraction.padEnd(6,"0"));
+}
+function npPaymentId(value){
+ if(typeof value==="number"&&!Number.isSafeInteger(value))return null;
+ if(typeof value!=="string"&&typeof value!=="number")return null;
+ return /^[1-9]\d{0,29}$/.test(String(value))?String(value):null;
+}
+function npSettlement(invoice,remote){
+ if(!invoice||!remote||!npPaymentId(invoice.payment_id)||typeof invoice.order_id!=="string"||!invoice.order_id||typeof invoice.pay_address!=="string"||!/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(invoice.pay_address)||invoice.amount_microusd!==10000000)return "invalid-invoice";
+ if(npPaymentId(remote.payment_id)!==npPaymentId(invoice.payment_id)||remote.order_id!==invoice.order_id||remote.pay_address!==invoice.pay_address)return "identity-mismatch";
+ if(remote.pay_currency!=="usdttrc20"||npMicro(remote.pay_amount)!==invoice.amount_microusd)return "quote-mismatch";
+ const paid=npMicro(remote.actually_paid);
+ if(paid===null)return "review";
+ if(["failed","refunded","expired"].includes(remote.payment_status))return paid>0?"review":"closed";
+ if(paid>invoice.amount_microusd)return "review";
+ if(remote.payment_status==="finished"){
+  if(paid!==invoice.amount_microusd||remote.outcome_currency!=="usdttrc20")return "review";
+  const outcome=npMicro(remote.outcome_amount);
+  if(outcome===null||outcome<=0||outcome>paid)return "review";
+  return "eligible";
+ }
+ if(!["waiting","confirming","confirmed","sending","spending","partially_paid"].includes(remote.payment_status))return "review";
+ return paid>0&&paid<invoice.amount_microusd?"partial":"pending";
+}
+
+function npReadinessForm(message="",status=200){
+ return pilotPage('<h2>جاهزية التسوية التجارية</h2><p>اختبار محلي لسياسة المطابقة النهائية، وفحص الاتصال الفعلي للقراءة فقط. لا ينشئ عنوان دفع أو فاتورة حقيقية.</p><p>'+esc(message)+'</p><form method="post" action="/gateway-readiness">'+ownerField+'<button>فحص الجاهزية</button></form>',status);
+}
+async function handleNPReadiness(request,env){
+ const url=new URL(request.url);
+ if(url.hostname!==officialHost)return npIPNReply(403,"Official domain required");
+ if(request.method==="GET")return npReadinessForm();
+ if(request.method!=="POST")return npReadinessForm("طريقة غير مسموحة.",405);
+ const origin=request.headers.get("Origin"),site=request.headers.get("Sec-Fetch-Site");
+ if(site==="cross-site"||(origin!==url.origin&&!((origin===null||origin==="null")&&site==="same-origin")))return npReadinessForm("افتح الصفحة مباشرة.",403);
+ if(!env.MAIL_TEST_TOKEN||env.MAIL_TEST_TOKEN.length<24)return npReadinessForm("إعدادات الاختبار غير مكتملة.",503);
+ const form=await smallForm(request),token=form?.get("token")||"";
+ if(token.length>200||!await tokenMatches(token,env.MAIL_TEST_TOKEN))return npReadinessForm("رمز المالك غير صحيح.",403);
+ const fixture={payment_id:"1234567",order_id:"fixture-order",pay_address:"T"+"A".repeat(33),amount_microusd:10000000};
+ const good={payment_id:1234567,order_id:fixture.order_id,pay_address:fixture.pay_address,pay_currency:"usdttrc20",pay_amount:10,actually_paid:10,outcome_currency:"usdttrc20",outcome_amount:9.9,payment_status:"finished"};
+ const cases=[["مطابقة دفعة مكتملة",{},"eligible"],["عدم التسليم أثناء الانتظار",{"payment_status":"waiting","actually_paid":0},"pending"],["عدم التسليم أثناء التأكيد",{"payment_status":"confirmed"},"pending"],["رفض رقم دفع مختلف",{"payment_id":1234568},"identity-mismatch"],["رفض طلب مختلف",{"order_id":"another"},"identity-mismatch"],["رفض عنوان مختلف",{"pay_address":"TBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"},"identity-mismatch"],["رفض شبكة مختلفة",{"pay_currency":"usdterc20"},"quote-mismatch"],["رفض فاتورة بقيمة غير 10",{"pay_amount":9.99},"quote-mismatch"],["عدم تسليم دفعة ناقصة",{"actually_paid":9.99,"payment_status":"partially_paid"},"partial"],["مراجعة إنهاء دفعة ناقصة",{"actually_paid":9.99},"review"],["مراجعة دفعة زائدة",{"actually_paid":11},"review"],["مراجعة مبلغ مسترد",{"payment_status":"refunded"},"review"],["رفض نتيجة بعملة أخرى",{"outcome_currency":"trx"},"review"],["مراجعة صافي غير صالح",{"outcome_amount":0},"review"],["مراجعة حالة غير معروفة",{"payment_status":"unknown"},"review"]];
+ const results=cases.map(([label,override,want])=>[label,npSettlement(fixture,{...good,...override})===want]);
+ let service="غير متأكد",minimum="غير متاح";
+ const key=String(env.NOWPAYMENTS_API_KEY||"").trim();
+ try{
+  if(key){
+   const query=new URLSearchParams({currency_from:"usdttrc20",currency_to:"usdttrc20",is_fixed_rate:"false",is_fee_paid_by_user:"false"});
+   const res=await fetch("https://api.nowpayments.io/v1/min-amount?"+query,{headers:{Accept:"application/json","x-api-key":key},redirect:"error",signal:AbortSignal.timeout(10000)});
+   service="HTTP "+res.status;
+   if(res.ok){const value=(await res.json()).min_amount;if(typeof value==="number"&&Number.isFinite(value)&&value>0)minimum=String(value)+" USDT"}
+  }
+ }catch{}
+ const count=results.filter(x=>x[1]).length;
+ return pilotPage('<h2>اختبار سياسة التسوية: '+count+' / '+results.length+'</h2><ul>'+results.map(([label,ok])=>'<li>'+(ok?'✓ ':'✗ ')+esc(label)+'</li>').join("")+'</ul><p>فحص الحد الأدنى لدى المزود: '+esc(service)+' — '+esc(minimum)+'</p><p>مفتاح IPN: '+(env.NOWPAYMENTS_IPN_SECRET?'محفوظ':'غير موجود')+'</p><h3>متطلبات ما قبل الدفع الحقيقي</h3><p>تأكيد أهلية التاجر والرسوم والسحب، وتأكيد أن المزود يستطيع إصدار فاتورة بمبلغ 10 USDT بالضبط، ثم ربط إنشاء الفاتورة والاستعلام الموثق والتسوية الذرية والتسليم النهائي. لا يكفي إشعار IPN وحده. هذا الفحص لا يسوي أموالًا أو يصدر وثائق تجارية.</p>',count===results.length?200:500);
+}
+
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async fetch(request, env) {
@@ -1248,6 +1311,7 @@ export default {
     if (path === "/sweep-cost") return handleFeeAssessment(request,env);
     if (path === "/gateway-check") return handleGatewayCheck(request,env);
     if (path === "/gateway-ipn-test") return handleNPIPNTest(request,env);
+    if (path === "/gateway-readiness") return handleNPReadiness(request,env);
     if (path === npIPNPath) return handleNPIPN(request,env);
     if (path === "/register") return new Response("Registration is not open. No payments are accepted.",{status:503,headers:{"Cache-Control":"no-store","Content-Type":"text/plain; charset=utf-8"}});
     if (path === "/wallet-pilot.js" && request.method==="GET" && new URL(request.url).hostname===officialHost) return new Response(walletPilotJS,{headers:{"Content-Type":"application/javascript; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
@@ -1258,7 +1322,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.30", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.31", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
