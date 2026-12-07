@@ -1,3 +1,4 @@
+import { initShared,reserveShared,capacity as sharedCapacity,formatAmount as sharedFormatAmount,createSharedChallenge,verifySharedChallenge,extractSharedEvents,recordSharedEvent,submitExchangeClaim } from "./shared-wallet.mjs";
 import { initDirectLedger,reserveDirectInvoice,bindDirectAddress,settleDirectReceipt } from "./direct-commerce.mjs";
 import { humanityCampaignPrice } from "./campaign-pricing.mjs";
 import { matchDedicatedReceipt } from "./dedicated-payments.mjs";
@@ -1836,6 +1837,66 @@ async function handleHumanityDirectCheckout(request,env,action){
  }catch{return reply({error:"checkout-unavailable"},503)}
 }
 
+// Shared recipient checkout staging. Hard closed until UI, legal, exchange evidence and live tests.
+function humanitySharedCheckoutApproved(env){return false;}
+async function handleHumanitySharedCheckout(request,env,action){
+ const reply=humanityRegistrationJSON,url=new URL(request.url);
+ if(url.hostname!==officialHost)return reply({error:"official-domain-required"},403);
+ if(!humanitySharedCheckoutApproved(env))return reply({error:"checkout-closed"},503);
+ if(request.method!=="POST")return reply({error:"method-not-allowed"},405);
+ if(request.headers.get("Origin")!==url.origin||request.headers.get("Sec-Fetch-Site")==="cross-site")return reply({error:"origin"},403);
+ const cookie=(request.headers.get("Cookie")||"").match(/(?:^|;\s*)__Host-humanity_commercial=([a-f0-9]{64})(?:;|$)/);
+ const form=await smallForm(request);
+ if(!cookie||!form)return reply({error:"verification-required"},403);
+ const db=env.DB,now=Date.now(),terms=String(env.HUMANITY_TERMS_VERSION||"");
+ try{
+  const sessionHash=await hashCode(cookie[1]);
+  const draft=await db.prepare("SELECT d.id FROM direct_verified_drafts_v2 d JOIN direct_reg_sessions_v2 s ON s.session_hash=d.session_hash WHERE d.session_hash=? AND s.state='verified' AND s.expires_at>=? AND d.terms_version=?").bind(sessionHash,Math.floor(now/1000),terms).first();
+  if(!draft)return reply({error:"verification-required"},403);
+  await initShared(db);
+  let invoice=await db.prepare("SELECT * FROM shared_invoices_v3 WHERE id=?").bind(draft.id).first();
+  if(action==="create"){
+   if(form.get("confirm")!=="yes")return reply({error:"explicit-confirmation-required"},400);
+   const challenge=await verifyTurnstile(request,env,form.get("cf-turnstile-response")||"","commercial_invoice");
+   if(!challenge.ok)return reply({error:"challenge"},403);
+   const precision=Number(form.get("precision"));
+   if(!sharedCapacity(precision))return reply({error:"invalid-precision"},400);
+   if(!invoice)invoice=await reserveShared(db,{draftId:draft.id,termsVersion:terms,startUTC:env.HUMANITY_CAMPAIGN_START_UTC,precision,now});
+   if(!invoice)return reply({error:"campaign-or-precision-unavailable"},409);
+  }else if(!invoice)return reply({error:"no-invoice"},404);
+  if(action==="challenge"){
+   const address=String(form.get("sender")||"").trim();
+   if(!await validClaimedTronAddress(address))return reply({error:"invalid-address"},400);
+   const bytes=getBytes(toBeHex(decodeBase58(address),25)),senderHex=Array.from(bytes.slice(1,21),x=>x.toString(16).padStart(2,"0")).join("");
+   const nonce=Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,"0")).join("");
+   const challenge=await createSharedChallenge(db,draft.id,senderHex,nonce,now);
+   return challenge?reply(challenge):reply({error:"challenge-unavailable"},409);
+  }
+  if(action==="prove"){
+   const ok=await verifySharedChallenge(db,draft.id,String(form.get("signature")||""),recoverTronSender,hashCode,now);
+   return ok?reply({status:"wallet-verified"}):reply({error:"proof-invalid-or-used"},403);
+  }
+  if(action==="confirm"||action==="exchange"){
+   const txid=String(form.get("txid")||"").trim().toLowerCase();
+   if(!hex64(txid))return reply({error:"invalid-txid"},400);
+   await db.prepare("CREATE TABLE IF NOT EXISTS shared_receipt_checks_v3(invoice_id TEXT PRIMARY KEY,last_check INTEGER NOT NULL)").run();
+   const claim=await db.prepare("INSERT INTO shared_receipt_checks_v3(invoice_id,last_check) VALUES(?,?) ON CONFLICT(invoice_id) DO UPDATE SET last_check=excluded.last_check WHERE shared_receipt_checks_v3.last_check<=?").bind(draft.id,now,now-15000).run();
+   if(Number(claim.meta?.changes)!==1)return reply({error:"rate-limit"},429);
+   const receipt=await fetchSolidReceipt(txid,env),events=extractSharedEvents(receipt,txid);
+   if(events.length>100)return reply({error:"manual-review-required"},409);
+   // Avoid disclosing other customers' records; a submitted txid never proves payment ownership.
+   for(const event of events)await recordSharedEvent(db,event,now);
+   if(action==="exchange"){
+    const review=await submitExchangeClaim(db,{invoiceId:draft.id,txid,provider:String(form.get("provider")||""),withdrawalRef:String(form.get("withdrawal_ref")||""),now});
+    return reply(review);
+   }
+   invoice=await db.prepare("SELECT * FROM shared_invoices_v3 WHERE id=?").bind(draft.id).first();
+  }else if(!["create","status"].includes(action))return reply({error:"invalid-action"},400);
+  const proof=await db.prepare("SELECT 1 AS ok FROM shared_wallet_proofs_v3 WHERE invoice_id=?").bind(draft.id).first();
+  return reply({status:invoice.state,amount_usdt:sharedFormatAmount(invoice.amount),network:"TRC20",expires_utc:new Date(invoice.expires_at).toISOString(),wallet_verified:!!proof,exchange_review_required:!proof,payment_instructions_enabled:false});
+ }catch{return reply({error:"checkout-unavailable"},503)}
+}
+
 // Server-rendered registration flow using the commercial registration backend.
 // It is deliberately inaccessible until final bilingual terms and launch approval are configured.
 function humanityRegistrationUI(env,lang,step="start",message="",status=200,draftId="",cookie=""){
@@ -2208,6 +2269,7 @@ export default {
     if (path === "/register") return humanityRegistrationWeb(request,env);
     if (path === "/register/start") return humanityRegistrationWeb(request,env,"start");
     if (path === "/register/verify") return humanityRegistrationWeb(request,env,"verify");
+    if (["create","challenge","prove","confirm","exchange","status"].some(action=>path==="/api/shared-checkout/"+action)) return handleHumanitySharedCheckout(request,env,path.split("/").pop());
     if (path === "/api/direct-checkout/create") return handleHumanityDirectCheckout(request,env,"create");
     if (path === "/api/direct-checkout/confirm") return handleHumanityDirectCheckout(request,env,"confirm");
     if (path === "/api/direct-checkout/status") return handleHumanityDirectCheckout(request,env,"status");
