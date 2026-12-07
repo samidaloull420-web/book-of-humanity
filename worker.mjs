@@ -1,4 +1,4 @@
-import { initDirectLedger } from "./direct-commerce.mjs";
+import { initDirectLedger,reserveDirectInvoice,bindDirectAddress,settleDirectReceipt } from "./direct-commerce.mjs";
 import { humanityCampaignPrice } from "./campaign-pricing.mjs";
 import { matchDedicatedReceipt } from "./dedicated-payments.mjs";
 import { keccak256, toUtf8Bytes, recoverAddress, SigningKey, getBytes, encodeBase58, decodeBase58, toBeHex, HDNodeWallet, HDNodeVoidWallet } from "ethers";
@@ -1791,6 +1791,51 @@ async function handleHumanityDirectRegistration(request,env,action){
 }
 
 
+// Staged checkout controller: intentionally disabled until the payment wallet, legal terms,
+// recovery and delivery pipeline are verified in the actual production environment.
+function humanityDirectCheckoutApproved(env){return false;}
+async function handleHumanityDirectCheckout(request,env,action){
+ const reply=humanityRegistrationJSON,url=new URL(request.url);
+ if(url.hostname!==officialHost)return reply({error:"official-domain-required"},403);
+ if(!humanityDirectCheckoutApproved(env))return reply({error:"checkout-closed"},503);
+ if(request.method!=="POST")return reply({error:"method-not-allowed"},405);
+ if(request.headers.get("Origin")!==url.origin||request.headers.get("Sec-Fetch-Site")==="cross-site")return reply({error:"origin"},403);
+ const cookie=(request.headers.get("Cookie")||"").match(/(?:^|;\s*)__Host-humanity_commercial=([a-f0-9]{64})(?:;|$)/);
+ if(!cookie)return reply({error:"verification-required"},403);
+ const form=await smallForm(request);
+ if(!form)return reply({error:"invalid-form"},400);
+ const now=Date.now(),db=env.DB,terms=String(env.HUMANITY_TERMS_VERSION||"");
+ try{
+  const sessionHash=await hashCode(cookie[1]);
+  const draft=await db.prepare("SELECT d.id FROM direct_verified_drafts_v2 d JOIN direct_reg_sessions_v2 s ON s.session_hash=d.session_hash WHERE d.session_hash=? AND s.state='verified' AND s.expires_at>=? AND d.terms_version=?").bind(sessionHash,Math.floor(now/1000),terms).first();
+  if(!draft)return reply({error:"verification-required"},403);
+  let invoice=await db.prepare("SELECT * FROM direct_invoices_v2 WHERE draft_id=?").bind(draft.id).first();
+  if(action==="create"){
+   if(form.get("confirm")!=="yes")return reply({error:"explicit-confirmation-required"},400);
+   const challenge=await verifyTurnstile(request,env,form.get("cf-turnstile-response")||"","commercial_invoice");
+   if(!challenge.ok)return reply({error:"challenge"},403);
+   // Only the public extended key is permitted here. Never accept a seed or private key.
+   const xpub=env.HUMANITY_DIRECT_WALLET_XPUB,node=watchOnlyTronNode(xpub),walletId=await hashCode(xpub);
+   if(!invoice)invoice=await reserveDirectInvoice(db,{draftId:draft.id,termsVersion:terms,startUTC:env.HUMANITY_CAMPAIGN_START_UTC,walletId,now});
+   if(!invoice)return reply({error:"campaign-unavailable"},409);
+   if(invoice.wallet_id!==walletId)return reply({error:"wallet-review"},409);
+   if(invoice.state==="reserved")invoice=await bindDirectAddress(db,invoice.slot,walletId,await deriveWatchOnlyTron(node,invoice.slot),now);
+  }else if(action==="confirm"){
+   if(!invoice)return reply({error:"no-invoice"},404);
+   const txid=String(form.get("txid")||"").trim().toLowerCase();
+   if(!hex64(txid))return reply({error:"invalid-txid"},400);
+   // Per-invoice request throttle; receipt is always fetched from the trusted node.
+   await db.prepare("CREATE TABLE IF NOT EXISTS direct_receipt_checks_v2(slot INTEGER PRIMARY KEY,last_check INTEGER NOT NULL)").run();
+   const claim=await db.prepare("INSERT INTO direct_receipt_checks_v2(slot,last_check) VALUES(?,?) ON CONFLICT(slot) DO UPDATE SET last_check=excluded.last_check WHERE direct_receipt_checks_v2.last_check<=?").bind(invoice.slot,now,now-15000).run();
+   if(Number(claim.meta?.changes)!==1)return reply({error:"rate-limit"},429);
+   const result=await settleDirectReceipt(db,invoice.slot,await fetchSolidReceipt(txid,env),txid,now);
+   return reply(result);
+  }else if(action!=="status")return reply({error:"invalid-action"},400);
+  if(!invoice)return reply({status:"no-invoice"});
+  return reply({status:invoice.state,day:invoice.campaign_day,amount_usdt:invoice.amount_microusd/1000000,received_usdt:invoice.received/1000000,expires_utc:new Date(invoice.expires_at).toISOString(),network:"TRC20",payment_address:invoice.state==="unpaid"||invoice.state==="partial"? (invoice.expires_at>now?invoice.pay_address:null):null});
+ }catch{return reply({error:"checkout-unavailable"},503)}
+}
+
 // Server-rendered registration flow using the commercial registration backend.
 // It is deliberately inaccessible until final bilingual terms and launch approval are configured.
 function humanityRegistrationUI(env,lang,step="start",message="",status=200,draftId="",cookie=""){
@@ -2113,6 +2158,9 @@ export default {
     if (path === "/register") return humanityRegistrationWeb(request,env);
     if (path === "/register/start") return humanityRegistrationWeb(request,env,"start");
     if (path === "/register/verify") return humanityRegistrationWeb(request,env,"verify");
+    if (path === "/api/direct-checkout/create") return handleHumanityDirectCheckout(request,env,"create");
+    if (path === "/api/direct-checkout/confirm") return handleHumanityDirectCheckout(request,env,"confirm");
+    if (path === "/api/direct-checkout/status") return handleHumanityDirectCheckout(request,env,"status");
     if (path === "/api/commercial-checkout/create") return handleHumanityCommercialCheckout(request,env,"create");
     if (path === "/api/commercial-checkout/status") return handleHumanityCommercialCheckout(request,env,"status");
     if (path === "/api/commercial-registration/start") return humanityDirectRegistrationApproved(env)?handleHumanityDirectRegistration(request,env,"start"):handleHumanityCommercialRegistration(request,env,"start");
