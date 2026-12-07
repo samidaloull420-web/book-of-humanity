@@ -1042,6 +1042,45 @@ async function handleAddressDemo(request,env){
  }catch{try{await db.prepare("DELETE FROM address_demo_allocations WHERE run_id=?").bind(run).run()}catch{}return addressDemoForm("تعذر إكمال اختبار العناوين. راجع سجل الخادم.",503)}
 }
 
+
+// Read-only live fee assessment. No signing, funding, activation, or broadcast.
+async function readTronFeeParameters(env){
+ const headers={"Content-Type":"application/json"};
+ if(env.TRON_GRID_API_KEY)headers["TRON-PRO-API-KEY"]=env.TRON_GRID_API_KEY;
+ const res=await fetch("https://api.trongrid.io/wallet/getchainparameters",{method:"POST",headers,body:"{}",signal:AbortSignal.timeout(10000)});
+ if(!res.ok)throw new Error("network-unavailable");
+ const data=await res.json(),rows=data.chainParameter;
+ if(!Array.isArray(rows))throw new Error("invalid-parameters");
+ const value=k=>{const v=rows.find(x=>x.key===k)?.value;if(!Number.isSafeInteger(v)||v<=0)throw new Error("missing-parameter");return v};
+ return {energy:value("getEnergyFee"),bandwidth:value("getTransactionFee"),activation:value("getCreateNewAccountFeeInSystemContract")};
+}
+function feeAssessmentForm(message="",status=200){
+ return pilotPage('<h2>تقييم تكلفة تجميع USDT</h2><p>قراءة تعرفة شبكة TRON فقط، بدون إنشاء أو إرسال معاملة. الأرقام تقديرية ولا تشمل جميع تكاليف التشغيل.</p><p>'+esc(message)+'</p><form method="post" action="/sweep-cost"><label>سعر TRX بالدولار (اختياري، من مصدر أسعار تثق به)<input name="trxPrice" type="number" min="0.000001" max="1000" step="any" dir="ltr"></label>'+ownerField+'<button>قراءة الرسوم الحالية وتقدير التكلفة</button></form>',status);
+}
+async function handleFeeAssessment(request,env){
+ const url=new URL(request.url);
+ if(url.hostname!==officialHost)return new Response("Use the official domain",{status:403});
+ if(request.method==="GET")return feeAssessmentForm();
+ if(request.method!=="POST")return feeAssessmentForm("طريقة غير مسموحة.",405);
+ const origin=request.headers.get("Origin"),site=request.headers.get("Sec-Fetch-Site");
+ if(site==="cross-site"||(origin!==url.origin&&!((origin===null||origin==="null")&&site==="same-origin")))return feeAssessmentForm("افتح الصفحة مباشرة في المتصفح.",403);
+ if(!env.MAIL_TEST_TOKEN||env.MAIL_TEST_TOKEN.length<24)return feeAssessmentForm("إعدادات الاختبار غير مكتملة.",503);
+ const form=await smallForm(request),token=form?.get("token")||"";
+ if(token.length>200||!await tokenMatches(token,env.MAIL_TEST_TOKEN))return feeAssessmentForm("رمز المالك غير صحيح.",403);
+ const p=(form.get("trxPrice")||"").trim(),price=p?Number(p):null;
+ if(p&&(!Number.isFinite(price)||price<=0||price>1000))return feeAssessmentForm("سعر TRX غير صالح.",400);
+ try{
+  const fees=await readTronFeeParameters(env);
+  // Scenario inputs only; actual Energy and bytes must be estimated for a specific transaction.
+  const fmt=n=>n.toFixed(6).replace(/0+$/,"").replace(/\.$/,"");
+  const scenarios=[65000,130000].map(energy=>{
+   const trx=(energy*fees.energy+400*fees.bandwidth+fees.activation)/1000000;
+   return '<li>سيناريو '+energy.toLocaleString("en-US")+' Energy و400 بايت وعمولة إنشاء حساب واحدة: '+fmt(trx)+' TRX لكل عنوان'+(price===null?'':' (حوالي '+(trx*price).toFixed(2)+' USD)')+'؛ 100 ألف عنوان: '+fmt(trx*100000)+' TRX.</li>';
+  }).join("");
+  return pilotPage('<h2>تمت قراءة تعرفة الشبكة</h2><p dir="ltr">'+esc(new Date().toISOString())+'</p><ul><li>Energy: '+fees.energy+' SUN لكل وحدة.</li><li>Bandwidth: '+fees.bandwidth+' SUN لكل بايت.</li><li>رسم إنشاء الحساب النظامي: '+fmt(fees.activation/1000000)+' TRX.</li></ul><h3>تقدير عند حرق TRX دون موارد مفوضة</h3><ul>'+scenarios+'</ul><p>هذه سيناريوهات افتراضية، وليست عروض أسعار أو تقديراً لمعاملة فعلية. قد توجد رسوم تفعيل ونقل موارد إضافية، وقد تخفض الموارد المفوضة أو المجمدة تكلفة الحرق مقابل تكلفة أخرى. سعر البيع 10 USDT.</p><p>لم تُنشأ عناوين دفع، ولم تُرسل معاملات أو أموال. يجب التحقق من تكلفة فعلية وقدرة الاستعادة والتوقيع الآمن قبل تفعيل البيع.</p>');
+ }catch{return feeAssessmentForm("تعذرت قراءة تعرفة الشبكة الحالية. لا نستخدم أرقاماً بديلة غير مؤكدة.",503)}
+}
+
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async fetch(request, env) {
@@ -1063,6 +1102,7 @@ export default {
     if (path === "/universal-pay-test") return handleUniversalPay(request,env);
     if (path === "/dedicated-pay-test") return handleDedicatedDemo(request,env);
     if (path === "/address-source-test") return handleAddressDemo(request,env);
+    if (path === "/sweep-cost") return handleFeeAssessment(request,env);
     if (path === "/register") return new Response("Registration is not open. No payments are accepted.",{status:503,headers:{"Cache-Control":"no-store","Content-Type":"text/plain; charset=utf-8"}});
     if (path === "/wallet-pilot.js" && request.method==="GET" && new URL(request.url).hostname===officialHost) return new Response(walletPilotJS,{headers:{"Content-Type":"application/javascript; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     if (path === "/api/status" && ["GET", "HEAD"].includes(request.method)) {
@@ -1072,7 +1112,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.26", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.27", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
