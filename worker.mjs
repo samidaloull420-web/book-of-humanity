@@ -641,6 +641,99 @@ async function handleCommerceDemo(request,env){
  }
 }
 
+
+// Multi-session registration foundation. The public route remains hard-disabled until
+// approved purchase/privacy terms, production quotas, payment and fulfillment are ready.
+const registrationRoute="/register-pilot";
+const registrationCookie="__Host-humanity_registration";
+const registrationTTL=900;
+const randomHex=n=>Array.from(crypto.getRandomValues(new Uint8Array(n)),x=>x.toString(16).padStart(2,"0")).join("");
+function registrationCode(){
+ let n;do{n=crypto.getRandomValues(new Uint32Array(1))[0]}while(n>=4200000000);
+ return String(n%100000000).padStart(8,"0");
+}
+async function registrationDigest(secret,session,code){
+ const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+ return Array.from(new Uint8Array(await crypto.subtle.sign("HMAC",key,new TextEncoder().encode("registration-v1:"+session+":"+code))),x=>x.toString(16).padStart(2,"0")).join("");
+}
+function registrationResponse(response,cookie){
+ const h=new Headers(response.headers);
+ if(cookie)h.append("Set-Cookie",registrationCookie+"="+cookie+"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=900");
+ return new Response(response.body,{status:response.status,headers:h});
+}
+function registrationSession(request){
+ const m=(request.headers.get("Cookie")||"").match(/(?:^|;\s*)__Host-humanity_registration=([a-f0-9]{64})(?:;|$)/);
+ return m?m[1]:null;
+}
+function registerStartPage(message="",status=200){
+ return pilotPage('<h2>تجربة تسجيل المشتري</h2><p>نموذج مستقل لكل جلسة تسجيل، باستخدام بريد المشروع فقط. لا نشر أو شراء. النموذج التجاري العام مغلق.</p><p>'+esc(message)+'</p><form method="post" action="'+registrationRoute+'"><input type="hidden" name="action" value="start">'+ownerField+'<label>الاسم الظاهر في الكتاب<input name="name" maxlength="100" required></label><label>البريد الإلكتروني<input name="email" type="email" dir="ltr" maxlength="254" required></label><label>الدولة<input name="country" maxlength="80" required></label><label>رسالتك إلى البشرية<textarea name="message" rows="5" maxlength="500" required></textarea></label><label><input type="checkbox" name="consent" value="yes" required> أوافق على معالجة بيانات الاختبار فقط. لا أوافق هنا على نشر أو شراء حقيقي.</label>'+checkoutChallenge("registration_start")+'<button>إرسال رمز التحقق إلى البريد</button></form><p><a href="'+registrationRoute+'?step=verify">متابعة جلسة تحقق موجودة</a></p>',status);
+}
+function registerVerifyPage(message="",status=200){
+ return pilotPage('<h2>تأكيد بريد المشتري</h2><p>أدخل رمز البريد المكون من 8 أرقام في المتصفح نفسه. تنتهي الجلسة بعد 15 دقيقة، ويسمح بخمس محاولات فقط.</p><p>'+esc(message)+'</p><form method="post" action="'+registrationRoute+'"><input type="hidden" name="action" value="verify"><label>رمز التحقق<input name="code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="one-time-code" dir="ltr" required></label>'+checkoutChallenge("registration_verify")+'<button>تأكيد البريد وإنشاء الطلب</button></form><p><a href="'+registrationRoute+'">بدء جلسة جديدة</a></p>',status);
+}
+async function registrationSchema(db){
+ await db.batch([
+ db.prepare("CREATE TABLE IF NOT EXISTS registration_demo_sessions (session_hash TEXT PRIMARY KEY, draft_id TEXT NOT NULL UNIQUE, email TEXT NOT NULL, name TEXT NOT NULL, country TEXT NOT NULL, message TEXT NOT NULL, otp_hash TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL CHECK(state IN ('sending','sent','failed','verified')), consent_at INTEGER NOT NULL, verified_at INTEGER)"),
+ db.prepare("CREATE INDEX IF NOT EXISTS registration_demo_email_time ON registration_demo_sessions(email,created_at)"),
+ db.prepare("CREATE TABLE IF NOT EXISTS registration_demo_drafts (id TEXT PRIMARY KEY,session_hash TEXT NOT NULL UNIQUE REFERENCES registration_demo_sessions(session_hash),email TEXT NOT NULL,name TEXT NOT NULL,country TEXT NOT NULL,message TEXT NOT NULL,email_verified_at INTEGER NOT NULL,consent_at INTEGER NOT NULL,amount_microusd INTEGER NOT NULL CHECK(amount_microusd=10000000),status TEXT NOT NULL CHECK(status='verified_test_draft'))")
+ ]);
+}
+async function registrationDraft(db,sessionHash){
+ return db.prepare("SELECT id,name,country,message,amount_microusd FROM registration_demo_drafts WHERE session_hash=?").bind(sessionHash).first();
+}
+function registrationDone(row){
+ return pilotPage('<h2>نجح تسجيل المشتري والتحقق من بريده</h2><p>تم إنشاء مسودة طلب مستقلة لهذه الجلسة.</p><p>رقم الطلب: <span dir="ltr" style="overflow-wrap:anywhere">'+esc(row.id)+'</span></p><p>قيمة الطلب التجريبية: '+esc(row.amount_microusd/1000000)+' USDT</p><article><h2 dir="auto">'+esc(row.name)+'</h2><p dir="auto">'+esc(row.country)+'</p><p dir="auto">'+esc(row.message)+'</p><small>THE BOOK OF HUMANITY · PREVIEW</small></article><p>لا دفع أو نشر أو إيرادات. لم تُكتب هذه المسودة في جدول المبيعات الحقيقي.</p>');
+}
+async function handleRegistrationPilot(request,env){
+ const url=new URL(request.url);
+ if(url.hostname!==officialHost)return new Response("Use the official domain",{status:403});
+ if(request.method==="GET")return url.searchParams.get("step")==="verify"?registerVerifyPage():registerStartPage();
+ if(request.method!=="POST")return registerStartPage("طريقة غير مسموحة.",405);
+ const origin=request.headers.get("Origin"),site=request.headers.get("Sec-Fetch-Site");
+ if(site==="cross-site"||(origin!==url.origin&&!((origin===null||origin==="null")&&site==="same-origin")))return registerStartPage("افتح الصفحة مباشرة في المتصفح.",403);
+ if(!env.DB||!env.RESEND_API_KEY||!env.MAIL_TEST_TO||!env.MAIL_TEST_TOKEN||env.MAIL_TEST_TOKEN.length<24||!env.TURNSTILE_SECRET_KEY)return registerStartPage("إعدادات الاختبار غير مكتملة.",503);
+ const form=await smallForm(request);
+ if(!form)return registerStartPage("طلب غير صالح.",400);
+ const action=form.get("action"),now=Math.floor(Date.now()/1000),db=env.DB;
+ if(!["start","verify"].includes(action))return registerStartPage("طلب غير صالح.",400);
+ if(action==="start"){
+  const token=form.get("token")||"";
+  if(token.length>200||!await tokenMatches(token,env.MAIL_TEST_TOKEN))return registerStartPage("رمز المالك غير صحيح.",403);
+ }else if(!registrationSession(request))return registerStartPage("جلسة المتصفح غير موجودة؛ ابدأ تسجيلًا جديدًا.",403);
+ const protection=await verifyTurnstile(request,env,form.get("cf-turnstile-response")||"",action==="start"?"registration_start":"registration_verify");
+ if(!protection.ok)return action==="start"?registerStartPage("أعد التحقق الأمني.",403):registerVerifyPage("أعد التحقق الأمني.",403);
+ try{
+  await registrationSchema(db);
+  if(action==="start"){
+   const name=(form.get("name")||"").trim(),email=(form.get("email")||"").trim().toLowerCase(),country=(form.get("country")||"").trim(),message=(form.get("message")||"").trim();
+   if(!name||name.length>100||!country||country.length>80||!message||message.length>500||email!==env.MAIL_TEST_TO.trim().toLowerCase()||form.get("consent")!=="yes")return registerStartPage("تحقق من الحقول واستخدم بريد المشروع ووافق على التجربة.",400);
+   const session=randomHex(32),sessionHash=await hashCode(session),code=registrationCode(),digest=await registrationDigest(env.MAIL_TEST_TOKEN,sessionHash,code),draft=crypto.randomUUID();
+   // An atomic quota check prevents concurrent starts from bypassing the pilot email limit.
+   const claim=await db.prepare("INSERT INTO registration_demo_sessions(session_hash,draft_id,email,name,country,message,otp_hash,created_at,expires_at,state,consent_at) SELECT ?,?,?,?,?,?,?,?,?,'sending',? WHERE (SELECT COUNT(*) FROM registration_demo_sessions WHERE email=? AND created_at>=?)<3").bind(sessionHash,draft,email,name,country,message,digest,now,now+registrationTTL,now,email,now-900).run();
+   if(Number(claim.meta?.changes)!==1)return registerStartPage("بلغت حد إرسال رموز الاختبار. استخدم الجلسة السابقة إن كانت متاحة.",429);
+   let sent=false;
+   try{const response=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":"humanity-registration-demo-"+draft},body:JSON.stringify({from:sender,to:[env.MAIL_TEST_TO],subject:"The Book of Humanity - Registration code",text:"Your private registration test code: "+code+"\nExpires in 15 minutes. Enter it in the same browser. No purchase or payment."}),signal:AbortSignal.timeout(10000)});sent=response.ok}catch{}
+   await db.prepare("UPDATE registration_demo_sessions SET state=? WHERE session_hash=? AND state='sending'").bind(sent?"sent":"failed",sessionHash).run();
+   if(!sent)return registerStartPage("لم يتأكد قبول إرسال الرمز؛ راجع البريد أو سجل Resend.",502);
+   return registrationResponse(registerVerifyPage("تم قبول إرسال رمز التحقق."),session);
+  }
+  const raw=registrationSession(request),sessionHash=await hashCode(raw),code=(form.get("code")||"").trim();
+  if(!/^[0-9]{8}$/.test(code))return registerVerifyPage("أدخل ثمانية أرقام.",400);
+  const existing=await registrationDraft(db,sessionHash);
+  if(existing)return registrationDone(existing);
+  const digest=await registrationDigest(env.MAIL_TEST_TOKEN,sessionHash,code);
+  // The correct OTP changes state and creates exactly one draft in an atomic D1 batch.
+  // An incorrect OTP consumes one attempt; a verified session cannot be re-used to create a new order.
+  await db.batch([
+   db.prepare("UPDATE registration_demo_sessions SET attempts=attempts+1,state=CASE WHEN otp_hash=? THEN 'verified' ELSE state END,verified_at=CASE WHEN otp_hash=? THEN ? ELSE verified_at END WHERE session_hash=? AND state='sent' AND expires_at>=? AND attempts<5").bind(digest,digest,now,sessionHash,now),
+   db.prepare("INSERT OR IGNORE INTO registration_demo_drafts(id,session_hash,email,name,country,message,email_verified_at,consent_at,amount_microusd,status) SELECT draft_id,session_hash,email,name,country,message,verified_at,consent_at,10000000,'verified_test_draft' FROM registration_demo_sessions WHERE session_hash=? AND state='verified' AND otp_hash=?").bind(sessionHash,digest)
+  ]);
+  const row=await registrationDraft(db,sessionHash);
+  if(row)return registrationDone(row);
+  return registerVerifyPage("الرمز غير صحيح، أو انتهت صلاحية الجلسة، أو نفدت المحاولات.",403);
+ }catch{return action==="start"?registerStartPage("تعذر بدء التسجيل. راجع سجل الخادم.",503):registerVerifyPage("تعذر تأكيد التسجيل. راجع سجل الخادم.",503)}
+}
+
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async fetch(request, env) {
@@ -657,6 +750,8 @@ export default {
     if (path === "/owner-flow") return handleOwnerFlow(request,env);
     if (path === "/receipt-binding-test") return handleReceiptBindingTest(request,env);
     if (path === "/commerce-test") return handleCommerceDemo(request,env);
+    if (path === "/register-pilot") return handleRegistrationPilot(request,env);
+    if (path === "/register") return new Response("Registration is not open. No payments are accepted.",{status:503,headers:{"Cache-Control":"no-store","Content-Type":"text/plain; charset=utf-8"}});
     if (path === "/wallet-pilot.js" && request.method==="GET" && new URL(request.url).hostname===officialHost) return new Response(walletPilotJS,{headers:{"Content-Type":"application/javascript; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     if (path === "/api/status" && ["GET", "HEAD"].includes(request.method)) {
       let databaseReady = false;
@@ -665,7 +760,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.21", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.22", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
