@@ -14,5 +14,8 @@
       "database_name": "humanity-db",
       "database_id": "e4174c25-0a46-462b-a52b-09c2f39287c9"
     }
-  ]
+  ],
+  "browser": {
+    "binding": "BROWSER"
+  }
 }
