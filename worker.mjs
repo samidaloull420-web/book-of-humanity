@@ -1198,6 +1198,16 @@ async function handleNPIPN(request,env){
     }catch{}
    }
   }
+  if(humanityCheckoutApproved(env)&&env.DB){
+   const paymentId=npPaymentId(payload.payment_id);
+   if(paymentId&&typeof payload.order_id==="string"&&payload.order_id.startsWith("humanity-commercial-")){
+    try{
+     await humanityCheckoutSchema(env.DB);
+     const row=await env.DB.prepare("SELECT * FROM commercial_invoice_v1 WHERE payment_id=? AND order_id=? AND state='quoted'").bind(paymentId,payload.order_id).first();
+     if(row){const observed=await humanityCommercialObserve(env,row);if(observed.decision!=="provider-unavailable"&&observed.decision!=="not-ready")return npIPNReply(200,"Commercial observation recorded");}
+    }catch{}
+   }
+  }
   return npIPNReply(503,"Checkout disabled; notification not processed");
  }catch{return npIPNReply(400,"Invalid payload")}
 }
@@ -1763,6 +1773,80 @@ async function humanityRegistrationWeb(request,env,action=""){
  return humanityRegistrationUI(env,lang,action==="verify"?"verify":"start",m[ar?1:0],result.status);
 }
 
+
+// Commercial payment staging. No environment flags are enabled by this change.
+// An invoice is created at most once per verified draft. Ambiguous creates are held for review.
+function humanityCheckoutApproved(env){
+ return humanityRegistrationApproved(env)&&env.HUMANITY_CHECKOUT_OPEN==="approved-commercial-checkout"&&!!env.NOWPAYMENTS_API_KEY&&!!env.NOWPAYMENTS_IPN_SECRET;
+}
+async function humanityCheckoutSchema(db){
+ await db.batch([
+  db.prepare("CREATE TABLE IF NOT EXISTS commercial_invoice_v1 (draft_id TEXT PRIMARY KEY REFERENCES commercial_reg_drafts_v1(id),order_id TEXT NOT NULL UNIQUE,payment_id TEXT UNIQUE,pay_address TEXT UNIQUE,amount_microusd INTEGER NOT NULL CHECK(amount_microusd=10000000),state TEXT NOT NULL CHECK(state IN ('creating','quoted','review')),created_at INTEGER NOT NULL,last_check INTEGER NOT NULL DEFAULT 0)"),
+  db.prepare("CREATE TABLE IF NOT EXISTS commercial_entitlement_v1 (payment_id TEXT PRIMARY KEY REFERENCES commercial_invoice_v1(payment_id),draft_id TEXT NOT NULL UNIQUE,order_id TEXT NOT NULL UNIQUE,state TEXT NOT NULL CHECK(state IN ('eligible','hold')),observed_at INTEGER NOT NULL,reason TEXT NOT NULL)"),
+  db.prepare("CREATE TABLE IF NOT EXISTS commercial_fulfillment_v1 (draft_id TEXT PRIMARY KEY REFERENCES commercial_reg_drafts_v1(id),payment_id TEXT NOT NULL UNIQUE,state TEXT NOT NULL CHECK(state IN ('pending','hold','rendering','sending','accepted','review','unknown')),created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL)")
+ ]);
+}
+async function humanityCommercialObserve(env,row){
+ if(!row||row.state!=="quoted"||!npPaymentId(row.payment_id))return {decision:"not-ready"};
+ const response=await npLiveRequest(env,"payment/"+encodeURIComponent(row.payment_id));
+ if(!response.ok)return {decision:"provider-unavailable"};
+ const decision=npSettlement(row,response.data),gate=npGateDecision(decision),now=Date.now(),db=env.DB;
+ if(gate){
+  await db.batch([
+   db.prepare("INSERT INTO commercial_entitlement_v1(payment_id,draft_id,order_id,state,observed_at,reason) SELECT payment_id,draft_id,order_id,?,?,? FROM commercial_invoice_v1 WHERE draft_id=? AND payment_id=? AND state='quoted' ON CONFLICT(payment_id) DO UPDATE SET state=CASE WHEN commercial_entitlement_v1.state='hold' OR excluded.state='hold' THEN 'hold' ELSE 'eligible' END,observed_at=MAX(commercial_entitlement_v1.observed_at,excluded.observed_at),reason=CASE WHEN commercial_entitlement_v1.state='hold' THEN commercial_entitlement_v1.reason ELSE excluded.reason END").bind(gate,now,decision,row.draft_id,row.payment_id),
+   db.prepare("INSERT OR IGNORE INTO commercial_fulfillment_v1(draft_id,payment_id,state,created_at,updated_at) SELECT draft_id,payment_id,'pending',?,? FROM commercial_entitlement_v1 WHERE draft_id=? AND state='eligible'").bind(now,now,row.draft_id),
+   db.prepare("UPDATE commercial_fulfillment_v1 SET state='hold',updated_at=? WHERE draft_id=? AND state='pending' AND EXISTS(SELECT 1 FROM commercial_entitlement_v1 e WHERE e.draft_id=commercial_fulfillment_v1.draft_id AND e.state='hold')").bind(now,row.draft_id)
+  ]);
+ }
+ const stored=await db.prepare("SELECT state FROM commercial_entitlement_v1 WHERE draft_id=?").bind(row.draft_id).first();
+ return {decision,entitlement:stored?.state||"not-issued"};
+}
+async function handleHumanityCommercialCheckout(request,env,action){
+ const reply=humanityRegistrationJSON,url=new URL(request.url);
+ if(url.hostname!==officialHost)return reply({error:"official-domain-required"},403);
+ if(!humanityCheckoutApproved(env))return reply({error:"checkout-closed"},503);
+ if(request.method!=="POST")return reply({error:"method-not-allowed"},405);
+ if(request.headers.get("Origin")!==url.origin||request.headers.get("Sec-Fetch-Site")==="cross-site")return reply({error:"origin"},403);
+ const cookie=(request.headers.get("Cookie")||"").match(/(?:^|;\s*)__Host-humanity_commercial=([a-f0-9]{64})(?:;|$)/);
+ if(!cookie)return reply({error:"verification-required"},403);
+ const form=await smallForm(request);
+ if(!form)return reply({error:"invalid-form"},400);
+ const db=env.DB,hash=await hashCode(cookie[1]),now=Date.now();
+ try{
+  const draft=await db.prepare("SELECT d.id,d.amount_microusd FROM commercial_reg_drafts_v1 d JOIN commercial_reg_sessions_v1 s ON s.session_hash=d.session_hash WHERE d.session_hash=? AND s.state='verified' AND s.expires_at>=? AND d.terms_version=? AND d.status='awaiting_checkout'").bind(hash,Math.floor(now/1000),String(env.HUMANITY_TERMS_VERSION)).first();
+  if(!draft||draft.amount_microusd!==10000000)return reply({error:"verification-required"},403);
+  await humanityCheckoutSchema(db);
+  let row=await db.prepare("SELECT * FROM commercial_invoice_v1 WHERE draft_id=?").bind(draft.id).first();
+  if(action==="status"){
+   if(!row)return reply({status:"no-invoice"});
+   if(row.state!=="quoted")return reply({status:"manual-review"});
+   const claim=await db.prepare("UPDATE commercial_invoice_v1 SET last_check=? WHERE draft_id=? AND last_check<=?").bind(now,draft.id,now-15000).run();
+   if(Number(claim.meta?.changes)!==1)return reply({error:"rate-limit"},429);
+   return reply({status:"observed",...(await humanityCommercialObserve(env,row))});
+  }
+  if(action!=="create"||form.get("confirm")!=="yes")return reply({error:"explicit-confirmation-required"},400);
+  if(row)return reply({status:"invoice-already-exists",state:row.state},409);
+  const challenge=await verifyTurnstile(request,env,form.get("cf-turnstile-response")||"","commercial_invoice");
+  if(!challenge.ok)return reply({error:"challenge"},403);
+  const query=new URLSearchParams({currency_from:"usdttrc20",currency_to:"usdttrc20",is_fixed_rate:"false",is_fee_paid_by_user:"false"}),minimum=await npLiveRequest(env,"min-amount?"+query);
+  const min=Number(minimum.data?.min_amount);
+  if(!minimum.ok||!Number.isFinite(min)||min<=0||min>10)return reply({error:"quote-unavailable"},503);
+  const order="humanity-commercial-"+draft.id;
+  // Stage the real provider call only after the separate, explicit merchant checkout approval.
+  const claim=await db.prepare("INSERT OR IGNORE INTO commercial_invoice_v1(draft_id,order_id,amount_microusd,state,created_at) VALUES(?,?,10000000,'creating',?)").bind(draft.id,order,now).run();
+  if(Number(claim.meta?.changes)!==1)return reply({error:"already-claimed"},409);
+  let result;
+  try{result=await npLiveRequest(env,"payment",{price_amount:10,price_currency:"usd",pay_amount:10,pay_currency:"usdttrc20",order_id:order,order_description:"The Book of Humanity - digital participation page",ipn_callback_url:"https://"+officialHost+npIPNPath,is_fixed_rate:false,is_fee_paid_by_user:false});}
+  catch{await db.prepare("UPDATE commercial_invoice_v1 SET state='review' WHERE draft_id=? AND state='creating'").bind(draft.id).run();return reply({error:"creation-unconfirmed"},503);}
+  const p=result.data,pid=npPaymentId(p?.payment_id);
+  const valid=result.ok&&pid&&p.order_id===order&&p.pay_currency==="usdttrc20"&&npMicro(p.pay_amount)===10000000&&p.payment_status==="waiting"&&await validClaimedTronAddress(p.pay_address);
+  if(!valid){await db.prepare("UPDATE commercial_invoice_v1 SET state='review',payment_id=? WHERE draft_id=? AND state='creating'").bind(pid,draft.id).run();return reply({error:"quote-review-required"},409);}
+  await db.prepare("UPDATE commercial_invoice_v1 SET state='quoted',payment_id=?,pay_address=? WHERE draft_id=? AND state='creating'").bind(pid,p.pay_address,draft.id).run();
+  // No payment address is exposed until the separately reviewed checkout UI and fulfillment are ready.
+  return reply({status:"quote-recorded",payment_id:pid,amount_usdt:"10",network:"TRC20",payment_instructions_enabled:false});
+ }catch{return reply({error:"checkout-unavailable"},503)}
+}
+
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async fetch(request, env) {
@@ -1795,6 +1879,8 @@ export default {
     if (path === "/register") return humanityRegistrationWeb(request,env);
     if (path === "/register/start") return humanityRegistrationWeb(request,env,"start");
     if (path === "/register/verify") return humanityRegistrationWeb(request,env,"verify");
+    if (path === "/api/commercial-checkout/create") return handleHumanityCommercialCheckout(request,env,"create");
+    if (path === "/api/commercial-checkout/status") return handleHumanityCommercialCheckout(request,env,"status");
     if (path === "/api/commercial-registration/start") return handleHumanityCommercialRegistration(request,env,"start");
     if (path === "/api/commercial-registration/verify") return handleHumanityCommercialRegistration(request,env,"verify");
     if (path === "/wallet-pilot.js" && request.method==="GET" && new URL(request.url).hostname===officialHost) return new Response(walletPilotJS,{headers:{"Content-Type":"application/javascript; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
@@ -1805,7 +1891,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.46", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.47", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
