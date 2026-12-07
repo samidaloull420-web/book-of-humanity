@@ -7,5 +7,12 @@
     "directory": "./dist",
     "binding": "ASSETS",
     "run_worker_first": true
-  }
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "humanity-db",
+      "database_id": "e4174c25-0a46-462b-a52b-09c2f39287c9"
+    }
+  ]
 }
