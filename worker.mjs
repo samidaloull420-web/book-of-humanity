@@ -214,6 +214,60 @@ async function handleTronLiveTest(request,env){
  }catch{return liveTronForm("تعذر إكمال الاتصال أو قراءة الإيصال من TronGrid. تحقق من حالة الخدمة والمفتاح.",503)}
 }
 
+
+// Isolated settlement and delivery rehearsal. Synthetic receipts never enter live sales tables.
+function deliveryForm(message="",status=200){
+  return pilotPage('<h2>اختبار ربط الدفع والتسليم</h2><p>محاكاة دفع فقط. سترسل صفحة وشهادة تجريبيتان إلى بريد المشروع الرسمي، ولا يتم تحويل أي مال.</p><p>'+esc(message)+'</p><form method="post" action="/delivery-test">'+ownerField+'<button>تشغيل دورة التسليم التجريبية</button></form>',status);
+}
+function sampleDocuments(row){
+  const ref=esc(row.order_ref),name=esc(row.name),country=esc(row.country),message=esc(row.message).replace(/\n/g,"<br>");
+  return '<div style="font-family:Georgia,serif;color:#222;max-width:650px;margin:auto"><div style="border:3px double #a68543;padding:25px;text-align:center"><p style="color:#805d27">THE BOOK OF HUMANITY · FOUNDING EDITION</p><h1>Certificate of Participation</h1><p>DEMONSTRATION ONLY — NOT A PAID CERTIFICATE</p><h2 dir="auto">'+name+'</h2><p dir="auto">'+country+'</p><p>Sample certificate: DEMO-'+ref+'</p></div><div style="border:1px solid #a68543;padding:25px;margin-top:20px"><p style="color:#805d27">SAMPLE PAGE · NOT FOR PUBLICATION</p><h2 dir="auto">'+name+'</h2><p dir="auto">'+country+'</p><p dir="auto" style="white-space:pre-wrap;overflow-wrap:anywhere">'+message+'</p><p>One humanity. One book.</p></div><p>This is a private rehearsal. No money has been collected.</p></div>';
+}
+async function handleDeliveryTest(request,env){
+  const url=new URL(request.url);
+  if(url.hostname!==officialHost)return new Response("Use the official domain",{status:403});
+  if(request.method==="GET")return deliveryForm();
+  if(request.method!=="POST")return deliveryForm("طريقة غير مسموحة.",405);
+  const origin=request.headers.get("Origin"),site=request.headers.get("Sec-Fetch-Site");
+  if(site==="cross-site"||(origin!==url.origin&&!((origin===null||origin==="null")&&site==="same-origin")))return deliveryForm("افتح الصفحة مباشرة في Chrome.",403);
+  if(!env.DB||!env.RESEND_API_KEY||!env.MAIL_TEST_TO||!env.MAIL_TEST_TOKEN||env.MAIL_TEST_TOKEN.length<24)return deliveryForm("إعدادات الاختبار غير مكتملة.",503);
+  const form=await smallForm(request),token=form?.get("token")||"";
+  if(token.length>200||!await tokenMatches(token,env.MAIL_TEST_TOKEN))return deliveryForm("رمز المالك غير صحيح.",403);
+  try{
+    const row=await env.DB.prepare("SELECT order_ref,name,email,country,message,amount_microusd FROM checkout_pilot WHERE id=? AND state='verified'").bind(pilotId).first();
+    if(!row||row.amount_microusd!==10000000||row.email!==env.MAIL_TEST_TO.trim().toLowerCase())return deliveryForm("لا يوجد طلب تجريبي موثق ومطابق لبريد المشروع.",409);
+    await env.DB.batch([
+      env.DB.prepare("CREATE TABLE IF NOT EXISTS delivery_demo_settlements (order_ref TEXT PRIMARY KEY, synthetic_txid TEXT NOT NULL UNIQUE, amount_microusd INTEGER NOT NULL CHECK(amount_microusd=10000000), created_at INTEGER NOT NULL)"),
+      env.DB.prepare("CREATE TABLE IF NOT EXISTS delivery_demo_outbox (order_ref TEXT PRIMARY KEY REFERENCES delivery_demo_settlements(order_ref), document_html TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('pending','sending','accepted','provider_error','unknown')), provider_id TEXT)")
+    ]);
+    const now=Date.now(),txid=await hashCode("synthetic-delivery-receipt:"+row.order_ref),wallet="b".repeat(40),topic=a=>"0".repeat(24)+a;
+    const expected={txid,sender:wallet,amount:row.amount_microusd,issuedAt:now-1000,expiresAt:now+1000};
+    const log={address:usdtContractHex,topics:[transferTopic,topic(wallet),topic(recipientHex)],data:BigInt(expected.amount).toString(16).padStart(64,"0")};
+    const receipt={id:txid,blockNumber:1,blockTimeStamp:now,receipt:{result:"SUCCESS"},log:[log]};
+    const wrong={...receipt,log:[{...log,data:"0".repeat(64)}]};
+    if(evaluateSolidReceipt(wrong,expected)==="matched"||evaluateSolidReceipt(receipt,expected)!=="matched")return deliveryForm("فشل فحص الإيصال الاصطناعي. لم تُنشأ وثائق.",500);
+    const docs=sampleDocuments(row);
+    const batch=await env.DB.batch([
+      env.DB.prepare("INSERT OR IGNORE INTO delivery_demo_settlements(order_ref,synthetic_txid,amount_microusd,created_at) VALUES(?,?,?,?)").bind(row.order_ref,txid,row.amount_microusd,now),
+      env.DB.prepare("INSERT OR IGNORE INTO delivery_demo_outbox(order_ref,document_html,state) SELECT order_ref,?,'pending' FROM delivery_demo_settlements WHERE order_ref=? AND synthetic_txid=? AND amount_microusd=?").bind(docs,row.order_ref,txid,row.amount_microusd)
+    ]);
+    const record=await env.DB.prepare("SELECT o.document_html,o.state FROM delivery_demo_outbox o JOIN delivery_demo_settlements s ON s.order_ref=o.order_ref WHERE o.order_ref=? AND s.synthetic_txid=?").bind(row.order_ref,txid).first();
+    if(!record)return deliveryForm("لم يكتمل حفظ مستحقات الطلب التجريبي.",500);
+    const claim=await env.DB.prepare("UPDATE delivery_demo_outbox SET state='sending' WHERE order_ref=? AND state='pending'").bind(row.order_ref).run();
+    if(Number(claim.meta?.changes)!==1)return pilotPage('<h2>الطلب التجريبي موجود مسبقاً</h2><p>حالة إرسال الوثائق: '+esc(record.state)+'</p><p>لن تُكرر عملية الإرسال. راجع سجل البريد.</p>');
+    let res;
+    try{
+      res=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":"humanity-delivery-demo-"+row.order_ref},body:JSON.stringify({from:sender,to:[env.MAIL_TEST_TO],subject:"The Book of Humanity - Sample certificate and page",html:record.document_html,text:"DEMONSTRATION ONLY. Sample certificate and page for "+row.name+" ("+row.country+"). "+row.message+"\nNo payment has been collected."}),signal:AbortSignal.timeout(10000)});
+    }catch{
+      await env.DB.prepare("UPDATE delivery_demo_outbox SET state='unknown' WHERE order_ref=? AND state='sending'").bind(row.order_ref).run();
+      return deliveryForm("حُفظت الوثائق، لكن حالة الإرسال غير مؤكدة. راجع Resend قبل إعادة أي إرسال.",502);
+    }
+    let providerId=null;try{providerId=(await res.json()).id||null}catch{}
+    await env.DB.prepare("UPDATE delivery_demo_outbox SET state=?,provider_id=? WHERE order_ref=? AND state='sending'").bind(res.ok?"accepted":"provider_error",providerId,row.order_ref).run();
+    return pilotPage('<h2>تم ربط الطلب التجريبي بالإيصال الاصطناعي وإنشاء الوثائق</h2><p>رقم الطلب: <span dir="ltr" style="overflow-wrap:anywhere">'+esc(row.order_ref)+'</span></p><p>✓ رفض إيصال بمبلغ خاطئ<br>✓ حفظ الدفع الاصطناعي والوثائق في عملية قاعدة بيانات واحدة<br>✓ منع تكرار طلب الإرسال</p><p>'+ (res.ok?"قبلت Resend إرسال الشهادة والصفحة التجريبيتين. افحص بريد المشروع.":"رفضت Resend الإرسال. راجع سجل الخدمة.")+'</p><p>الوثائق في البريد بصيغة HTML للمعاينة، وليست ملفات PDF نهائية. لم يُسجل إيراد أو دفع حقيقي.</p>',res.ok?200:502);
+  }catch{return deliveryForm("تعذر إكمال دورة التسليم التجريبية. راجع سجل الخادم.",503)}
+}
+
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async fetch(request, env) {
@@ -224,6 +278,7 @@ export default {
     if (path === "/security-test") return handleSecurityTest(request,env);
     if (path === "/payment-test") return handlePaymentTest(request,env);
     if (path === "/tron-live-test") return handleTronLiveTest(request,env);
+    if (path === "/delivery-test") return handleDeliveryTest(request,env);
     if (path === "/api/status" && ["GET", "HEAD"].includes(request.method)) {
       let databaseReady = false;
       try {
@@ -231,7 +286,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.14", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.15", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
