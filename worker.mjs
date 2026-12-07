@@ -1467,19 +1467,32 @@ function handleHumanityPrintPreview(request){
 
 // Real PDF rendering of the existing bilingual sample templates using Browser Run.
 // Only the fixed synthetic sample is rendered in this owner test. No customer data.
+function humanityPrintBundle(lang){
+ if(!["ar","en"].includes(lang))throw new Error("selection");
+ const kinds=["certificate","page","cover"];
+ const pages=kinds.map(kind=>{
+  const page=humanityPrintSample(kind,lang).match(/<main class="sheet [^"]*" lang="[^"]*">[\s\S]*?<\/main>/);
+  if(!page)throw new Error("layout");
+  return page[0];
+ });
+ return humanityPrintSample("certificate",lang)
+  .replace(/<header class="toolbar">[\s\S]*?<\/header>/,"")
+  .replace(/<main class="sheet [^"]*" lang="[^"]*">[\s\S]*?<\/main>/,()=>pages.join(""))
+  .replace("</style>","@media print{.sheet{break-after:page;page-break-after:always;overflow:hidden}.sheet:last-child{break-after:auto;page-break-after:auto}} </style>");
+}
 async function humanityBrowserPDF(env,kind,lang){
  if(!env.BROWSER||typeof env.BROWSER.quickAction!=="function")throw new Error("browser-binding");
- if(!["certificate","page","cover"].includes(kind)||!["ar","en"].includes(lang))throw new Error("selection");
- const html=humanityPrintSample(kind,lang).replace(/<header class="toolbar">[\s\S]*?<\/header>/,"");
+ if(!["certificate","page","cover","bundle"].includes(kind)||!["ar","en"].includes(lang))throw new Error("selection");
+ const html=kind==="bundle"?humanityPrintBundle(lang):humanityPrintSample(kind,lang).replace(/<header class="toolbar">[\s\S]*?<\/header>/,"");
  const response=await env.BROWSER.quickAction("pdf",{html,pdfOptions:{format:"a4",printBackground:true,preferCSSPageSize:true,displayHeaderFooter:false,margin:{top:"0",bottom:"0",left:"0",right:"0"}},rejectResourceTypes:["image","media","font","script","stylesheet"]});
- if(!response.ok)throw new Error("render-http-"+response.status);
+ if(!response.ok){const e=new Error("render-http-"+response.status);const delay=response.headers.get("Retry-After");if(delay&&/^\d{1,6}$/.test(delay))e.retryAfter=Number(delay);throw e;}
  const bytes=new Uint8Array(await response.arrayBuffer());
- if(bytes.length<1024||bytes.length>2000000||String.fromCharCode(...bytes.slice(0,5))!=="%PDF-")throw new Error("invalid-pdf");
+ if(bytes.length<1024||bytes.length>4000000||String.fromCharCode(...bytes.slice(0,5))!=="%PDF-")throw new Error("invalid-pdf");
  let raw="";for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192));
  return {content:btoa(raw),size:bytes.length};
 }
 function humanityPDFRenderForm(env,message="",status=200){
- return pilotPage('<h2>اختبار PDF العربي والإنجليزي</h2><p>إنشاء ثلاثة ملفات PDF فعلية من التصاميم السابقة وإرسالها إلى بريد المشروع فقط. لا تستخدم هذه التجربة بيانات مشترين أو مدفوعات.</p><p>ربط محرك الطباعة: '+(env.BROWSER?'موجود':'غير موجود')+'</p><p>'+esc(message)+'</p><form method="post" action="/document-pdf-test">'+ownerField+'<label>لغة النموذج<select name="lang" style="display:block;width:100%;padding:10px"><option value="ar">العربية</option><option value="en">English</option></select></label><button>إنشاء وإرسال ملفات PDF الثلاثة</button></form><p>إرسال واحد لكل لغة. لا تُعاد محاولة البريد تلقائياً عند عدم وضوح النتيجة.</p>',status);
+ return pilotPage('<h2>اختبار PDF العربي والإنجليزي</h2><p>إنشاء ملف PDF واحد يضم الشهادة والصفحة والغلاف (ثلاث صفحات A4) في طلب طباعة واحد وإرساله إلى بريد المشروع فقط. لا تستخدم هذه التجربة بيانات مشترين أو مدفوعات.</p><p>ربط محرك الطباعة: '+(env.BROWSER?'موجود':'غير موجود')+'</p><p>'+esc(message)+'</p><form method="post" action="/document-pdf-test">'+ownerField+'<label>لغة النموذج<select name="lang" style="display:block;width:100%;padding:10px"><option value="ar">العربية</option><option value="en">English</option></select></label><button>إنشاء وإرسال ملف PDF المجمع</button></form><p>إرسال واحد لكل لغة. لا تُعاد محاولة البريد تلقائياً عند عدم وضوح النتيجة.</p>',status);
 }
 async function handleHumanityPDFRenderTest(request,env){
  const url=new URL(request.url);
@@ -1503,27 +1516,25 @@ async function handleHumanityPDFRenderTest(request,env){
   }
   const attachments=[],sizes=[];
   try{
-   for(const kind of ["certificate","page","cover"]){
-    const pdf=await humanityBrowserPDF(env,kind,lang);
-    attachments.push({filename:"Humanity-SAMPLE-"+kind+"-"+lang+".pdf",content:pdf.content});
-    sizes.push(pdf.size);
-   }
+   const pdf=await humanityBrowserPDF(env,"bundle",lang);
+   attachments.push({filename:"Humanity-SAMPLE-bundle-"+lang+".pdf",content:pdf.content});
+   sizes.push(pdf.size);
   }catch(e){
    await db.prepare("UPDATE bilingual_pdf_test SET state='render_error',updated_at=? WHERE id=? AND state='rendering'").bind(Date.now(),id).run();
-   const message=/^render-http-\d{3}$/.test(e?.message||"")?e.message:"renderer unavailable or invalid PDF";
+   const message=e?.message==="render-http-429"?"حد Cloudflare للطباعة (429). "+(e.retryAfter?"مدة إعادة المحاولة الموصى بها: "+e.retryAfter+" ثانية. ":"")+"قد يكون الحد اليومي قد نفد أيضاً.":/^render-http-\d{3}$/.test(e?.message||"")?e.message:"renderer unavailable or invalid PDF";
    return humanityPDFRenderForm(env,"لم يكتمل إنشاء PDF: "+message+". لم يُرسل بريد.",502);
   }
   const sendClaim=await db.prepare("UPDATE bilingual_pdf_test SET state='sending',updated_at=? WHERE id=? AND state='rendering'").bind(Date.now(),id).run();
   if(Number(sendClaim.meta?.changes)!==1)return humanityPDFRenderForm(env,"لم يتأكد حجز الإرسال.",409);
   let state="unknown",providerId=null;
   try{
-   const res=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":id},redirect:"error",signal:AbortSignal.timeout(10000),body:JSON.stringify({from:sender,to:[env.MAIL_TEST_TO],subject:"The Book of Humanity - A4 "+lang.toUpperCase()+" design PDF samples",text:"Three private design samples (certificate, personal page, cover). Synthetic data only. Not a purchase or final publication. Please inspect layout and language rendering.",attachments})});
+   const res=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":id},redirect:"error",signal:AbortSignal.timeout(10000),body:JSON.stringify({from:sender,to:[env.MAIL_TEST_TO],subject:"The Book of Humanity - A4 "+lang.toUpperCase()+" design PDF samples",text:"One PDF containing three private design samples (certificate, personal page, cover). Synthetic data only. Not a purchase or final publication. Please inspect layout and language rendering.",attachments})});
    let data=null;try{data=await res.json()}catch{}
    if(res.ok&&typeof data?.id==="string"&&/^[a-zA-Z0-9-]{1,100}$/.test(data.id)){state="accepted";providerId=data.id}
    else if(res.status>=400&&res.status<500&&res.status!==408&&res.status!==429)state="review";
   }catch{}
   await db.prepare("UPDATE bilingual_pdf_test SET state=?,provider_id=?,updated_at=? WHERE id=? AND state='sending'").bind(state,providerId,Date.now(),id).run();
-  return humanityPDFRenderForm(env,"تم توليد ثلاثة ملفات PDF ("+sizes.map(x=>Math.ceil(x/1024)+" KB").join("، ")+"). حالة الإرسال: "+state+". افحص المرفقات للتأكد من ظهور الحروف والتصميم. لم تُربط هذه الخدمة بالتسليم المدفوع بعد.",state==="accepted"?200:502);
+  return humanityPDFRenderForm(env,"تم توليد ملف PDF مجمع ("+sizes.map(x=>Math.ceil(x/1024)+" KB").join("، ")+"). حالة الإرسال: "+state+". افحص المرفقات للتأكد من ظهور الحروف والتصميم. لم تُربط هذه الخدمة بالتسليم المدفوع بعد.",state==="accepted"?200:502);
  }catch{return humanityPDFRenderForm(env,"تعذر إكمال الاختبار. راجع السجل قبل إعادة الإرسال.",503)}
 }
 
@@ -1565,7 +1576,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.36", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.37", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
