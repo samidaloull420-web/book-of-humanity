@@ -1185,6 +1185,18 @@ async function handleNPIPN(request,env){
   // Only this fixed synthetic self-test is acknowledged. Actual callbacks are
   // explicitly NOT acknowledged as processed while checkout is disabled.
   if(Object.keys(payload).length===2&&payload.kind==="humanity-preview-self-test"&&payload.version===1)return npIPNReply(200,"Authenticated synthetic test");
+  if(npLiveEnabled(env)&&env.DB){
+   const paymentId=npPaymentId(payload.payment_id);
+   if(paymentId){
+    try{
+     const row=await env.DB.prepare("SELECT * FROM np_owner_pilot WHERE slot=1 AND payment_id=? AND state='quoted'").bind(paymentId).first();
+     if(row&&payload.order_id===row.order_id){
+      const observed=await npObserve(env,row,"ipn");
+      if(observed.http===200)return npIPNReply(200,"Owner pilot observation recorded; no fulfillment");
+     }
+    }catch{}
+   }
+  }
   return npIPNReply(503,"Checkout disabled; notification not processed");
  }catch{return npIPNReply(400,"Invalid payload")}
 }
@@ -1287,6 +1299,84 @@ async function handleNPReadiness(request,env){
  return pilotPage('<h2>اختبار سياسة التسوية: '+count+' / '+results.length+'</h2><ul>'+results.map(([label,ok])=>'<li>'+(ok?'✓ ':'✗ ')+esc(label)+'</li>').join("")+'</ul><p>فحص الحد الأدنى لدى المزود: '+esc(service)+' — '+esc(minimum)+'</p><p>مفتاح IPN: '+(env.NOWPAYMENTS_IPN_SECRET?'محفوظ':'غير موجود')+'</p><h3>متطلبات ما قبل الدفع الحقيقي</h3><p>تأكيد أهلية التاجر والرسوم والسحب، وتأكيد أن المزود يستطيع إصدار فاتورة بمبلغ 10 USDT بالضبط، ثم ربط إنشاء الفاتورة والاستعلام الموثق والتسوية الذرية والتسليم النهائي. لا يكفي إشعار IPN وحده. هذا الفحص لا يسوي أموالًا أو يصدر وثائق تجارية.</p>',count===results.length?200:500);
 }
 
+
+// Single owner-only production pilot, hard-gated by separate explicit approval.
+// No public sales, payout, automatic fulfillment, or automatic create retries.
+function npLiveEnabled(env){return env.NOWPAYMENTS_OWNER_PILOT==="approved-one-test"}
+async function npLiveSchema(db){
+ await db.batch([
+  db.prepare("CREATE TABLE IF NOT EXISTS np_owner_pilot (slot INTEGER PRIMARY KEY CHECK(slot=1),draft_id TEXT NOT NULL UNIQUE,order_id TEXT NOT NULL UNIQUE,payment_id TEXT UNIQUE,pay_address TEXT UNIQUE,created_at INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('creating','quoted','review')),amount_microusd INTEGER NOT NULL CHECK(amount_microusd=10000000))"),
+  db.prepare("CREATE TABLE IF NOT EXISTS np_owner_observations (payment_id TEXT NOT NULL,observed_at INTEGER NOT NULL,provider_status TEXT NOT NULL,decision TEXT NOT NULL,paid_microusd INTEGER,source TEXT NOT NULL CHECK(source IN ('owner','ipn')),PRIMARY KEY(payment_id,observed_at,source))")
+ ]);
+}
+async function npLiveRequest(env,path,body){
+ const key=String(env.NOWPAYMENTS_API_KEY||"").trim();
+ if(!key)throw new Error("api-not-configured");
+ const res=await fetch("https://api.nowpayments.io/v1/"+path,{method:body?"POST":"GET",headers:{Accept:"application/json","x-api-key":key,...(body?{"Content-Type":"application/json"}:{})},...(body?{body:JSON.stringify(body)}:{}),redirect:"manual",signal:AbortSignal.timeout(15000)});
+ let data=null;try{data=await res.json()}catch{}
+ return {ok:res.ok,http:res.status,data};
+}
+async function npObserve(env,row,source){
+ if(!row||row.state!=="quoted"||!npPaymentId(row.payment_id))return {decision:"not-ready",http:0};
+ const result=await npLiveRequest(env,"payment/"+encodeURIComponent(row.payment_id));
+ if(!result.ok)return {decision:"provider-unavailable",http:result.http};
+ const remote=result.data,decision=npSettlement(row,remote);
+ const status=String(remote?.payment_status||"unknown");
+ const safeStatus=/^[a-z_]{1,32}$/.test(status)?status:"unknown";
+ await env.DB.prepare("INSERT OR IGNORE INTO np_owner_observations(payment_id,observed_at,provider_status,decision,paid_microusd,source) VALUES(?,?,?,?,?,?)").bind(row.payment_id,Date.now(),safeStatus,decision,npMicro(remote?.actually_paid),source).run();
+ return {decision,http:result.http,status:safeStatus};
+}
+function npOwnerForm(env,id="",message="",status=200){
+ const enabled=npLiveEnabled(env);
+ return pilotPage('<h2>ربط طلب تجريبي بفاتورة المزود</h2><p>هذه الصفحة خاصة بالمالك. لا تفتح المبيعات للجمهور. إنشاء فاتورة فعلية '+(enabled?'مسموح لاختبار واحد فقط بعد الموافقة الصريحة':'مقفل إلى حين تأكيد الأهلية والرسوم')+'.</p><p>'+esc(message)+'</p><form method="post" action="/gateway-order-pilot">'+ownerField+'<label>رقم المسودة الموثقة<input name="draft" dir="ltr" maxlength="36" value="'+esc(uuidFormat.test(id)?id:"")+'" required></label><button name="action" value="preflight">فحص جاهزية الفاتورة دون إنشائها</button><p><button name="action" value="status">قراءة حالة فاتورة موجودة</button></p>'+(enabled?'<label><input type="checkbox" name="confirm" value="yes"> أوافق على إنشاء فاتورة حقيقية واحدة للاختبار فقط دون تحويل تلقائي.</label><button name="action" value="create">إنشاء فاتورة الاختبار الحقيقية</button>':'')+'</form><p>لن يرسل هذا المسار أموالًا أو وثائق تجارية، ولا يعرض عنوان دفع. يجب مراجعة نتيجة الفاتورة وتكلفة الاختبار أولًا.</p>',status);
+}
+async function handleNPOwnerOrder(request,env){
+ const url=new URL(request.url);
+ if(url.hostname!==officialHost)return npIPNReply(403,"Official domain required");
+ if(request.method==="GET")return npOwnerForm(env,url.searchParams.get("draft")||"");
+ if(request.method!=="POST")return npOwnerForm(env,"","طريقة غير مسموحة.",405);
+ const origin=request.headers.get("Origin"),site=request.headers.get("Sec-Fetch-Site");
+ if(site==="cross-site"||(origin!==url.origin&&!((origin===null||origin==="null")&&site==="same-origin")))return npOwnerForm(env,"","افتح الصفحة مباشرة.",403);
+ if(!env.DB||!env.MAIL_TEST_TOKEN||env.MAIL_TEST_TOKEN.length<24||!env.MAIL_TEST_TO)return npOwnerForm(env,"","إعدادات الاختبار غير مكتملة.",503);
+ const form=await smallForm(request),token=form?.get("token")||"";
+ if(token.length>200||!await tokenMatches(token,env.MAIL_TEST_TOKEN))return npOwnerForm(env,"","رمز المالك غير صحيح.",403);
+ const id=(form.get("draft")||"").trim().toLowerCase(),action=form.get("action");
+ if(!uuidFormat.test(id)||!["preflight","status","create"].includes(action))return npOwnerForm(env,"","طلب غير صالح.",400);
+ try{
+  const draft=await env.DB.prepare("SELECT id,email,amount_microusd FROM registration_demo_drafts WHERE id=? AND status='verified_test_draft'").bind(id).first();
+  if(!draft||draft.email!==env.MAIL_TEST_TO.trim().toLowerCase()||draft.amount_microusd!==10000000)return npOwnerForm(env,id,"لا توجد مسودة موثقة مطابقة.",404);
+  await npLiveSchema(env.DB);
+  const row=await env.DB.prepare("SELECT * FROM np_owner_pilot WHERE slot=1").first();
+  if(action==="status"){
+   if(!row||row.draft_id!==id)return npOwnerForm(env,id,"لا توجد فاتورة لهذا الطلب.",404);
+   if(row.state!=="quoted")return npOwnerForm(env,id,"محاولة إنشاء سابقة تحتاج مراجعة يدوية لدى المزود. لا تكرر الإنشاء.",409);
+   const result=await npObserve(env,row,"owner");
+   return npOwnerForm(env,id,"رقم الدفع: "+row.payment_id+" | حالة المزود: "+(result.status||"غير متاحة")+" | القرار: "+result.decision+" | HTTP "+result.http);
+  }
+  const query=new URLSearchParams({currency_from:"usdttrc20",currency_to:"usdttrc20",is_fixed_rate:"false",is_fee_paid_by_user:"false"});
+  const minimum=await npLiveRequest(env,"min-amount?"+query);
+  const raw=String(minimum.data?.min_amount??"");
+  const min=minimum.ok&&/^\d{1,9}(?:\.\d{1,12})?$/.test(raw)&&Number(raw)>0?Number(raw):null;
+  const ready=min!==null&&min<=10&&!!env.NOWPAYMENTS_IPN_SECRET;
+  if(action==="preflight")return npOwnerForm(env,id,"المسودة موثقة. الحد الأدنى: "+(min===null?"غير متاح (HTTP "+minimum.http+")":min+" USDT")+"؛ مفتاح IPN: "+(env.NOWPAYMENTS_IPN_SECRET?"موجود":"غير موجود")+"؛ ملاءمة أولية: "+(ready?"نعم":"غير مؤكدة")+"؛ لم تُنشأ فاتورة.");
+  if(!npLiveEnabled(env)||form.get("confirm")!=="yes"||!ready)return npOwnerForm(env,id,"إنشاء الفاتورة مقفل أو لم تتحقق الشروط.",403);
+  if(row)return npOwnerForm(env,id,"تم حجز محاولة الاختبار الوحيدة سابقًا. راجع المزود أو اقرأ الحالة.",409);
+  const orderId="humanity-owner-"+id;
+  const claim=await env.DB.prepare("INSERT OR IGNORE INTO np_owner_pilot(slot,draft_id,order_id,created_at,state,amount_microusd) VALUES(1,?,?,?,'creating',10000000)").bind(id,orderId,Date.now()).run();
+  if(Number(claim.meta?.changes)!==1)return npOwnerForm(env,id,"تم حجز محاولة الاختبار مسبقًا.",409);
+  // Do not retry a POST after an ambiguous response: provider might have created the payment.
+  const result=await npLiveRequest(env,"payment",{price_amount:10,price_currency:"usd",pay_amount:10,pay_currency:"usdttrc20",order_id:orderId,order_description:"Owner-only digital anthology integration test",ipn_callback_url:"https://"+officialHost+npIPNPath,is_fixed_rate:false,is_fee_paid_by_user:false});
+  const p=result.data,pid=npPaymentId(p?.payment_id);
+  const valid=result.ok&&pid&&p.order_id===orderId&&p.pay_currency==="usdttrc20"&&npMicro(p.pay_amount)===10000000&&p.payment_status==="waiting"&&await validClaimedTronAddress(p.pay_address);
+  if(!valid){
+   await env.DB.prepare("UPDATE np_owner_pilot SET state='review',payment_id=? WHERE slot=1 AND state='creating'").bind(pid).run();
+   return npOwnerForm(env,id,"استجابة الإنشاء تحتاج مراجعة (HTTP "+result.http+"). لم يُعرض عنوان ولم يُسمح بالدفع. لا تكرر المحاولة.",409);
+  }
+  await env.DB.prepare("UPDATE np_owner_pilot SET state='quoted',payment_id=?,pay_address=? WHERE slot=1 AND state='creating'").bind(pid,p.pay_address).run();
+  return npOwnerForm(env,id,"أنشئت فاتورة اختبار واحدة بقيمة 10 USDT. رقم الدفع: "+pid+". لا تدفع قبل مراجعة الفاتورة والرسوم؛ لم يُعرض عنوان دفع.");
+ }catch{return npOwnerForm(env,id,"تعذر إكمال الطلب. إذا سبق طلب الإنشاء، راجع المزود قبل أي إعادة.",503)}
+}
+
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async fetch(request, env) {
@@ -1312,6 +1402,7 @@ export default {
     if (path === "/gateway-check") return handleGatewayCheck(request,env);
     if (path === "/gateway-ipn-test") return handleNPIPNTest(request,env);
     if (path === "/gateway-readiness") return handleNPReadiness(request,env);
+    if (path === "/gateway-order-pilot") return handleNPOwnerOrder(request,env);
     if (path === npIPNPath) return handleNPIPN(request,env);
     if (path === "/register") return new Response("Registration is not open. No payments are accepted.",{status:503,headers:{"Cache-Control":"no-store","Content-Type":"text/plain; charset=utf-8"}});
     if (path === "/wallet-pilot.js" && request.method==="GET" && new URL(request.url).hostname===officialHost) return new Response(walletPilotJS,{headers:{"Content-Type":"application/javascript; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
@@ -1322,7 +1413,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.31", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.32", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
