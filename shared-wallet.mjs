@@ -23,7 +23,7 @@ export function sharedQuote(startUTC,now,p,index){
 }
 export const schema=[
  "CREATE TABLE IF NOT EXISTS shared_invoices_v3(id TEXT PRIMARY KEY REFERENCES direct_verified_drafts_v2(id),campaign_start TEXT NOT NULL,day INTEGER NOT NULL CHECK(day BETWEEN 1 AND 30),precision INTEGER NOT NULL CHECK(precision BETWEEN 2 AND 6),ordinal INTEGER NOT NULL,amount INTEGER NOT NULL UNIQUE CHECK(amount BETWEEN day*1000000-100000 AND day*1000000-1),issued_at INTEGER NOT NULL,expires_at INTEGER NOT NULL CHECK(expires_at>issued_at),state TEXT NOT NULL DEFAULT 'waiting' CHECK(state IN ('waiting','paid','review')),UNIQUE(day,precision,ordinal))",
- "CREATE TABLE IF NOT EXISTS shared_events_v3(event_id TEXT PRIMARY KEY,txid TEXT NOT NULL,log_index INTEGER NOT NULL,amount INTEGER NOT NULL,block_time INTEGER NOT NULL,sender_hex TEXT NOT NULL,invoice_id TEXT REFERENCES shared_invoices_v3(id),disposition TEXT NOT NULL CHECK(disposition IN ('matched','unmatched','review')),UNIQUE(txid,log_index))",
+ "CREATE TABLE IF NOT EXISTS shared_events_v3(event_id TEXT PRIMARY KEY,txid TEXT NOT NULL,log_index INTEGER NOT NULL,amount INTEGER NOT NULL,block_time INTEGER NOT NULL,sender_hex TEXT NOT NULL,invoice_id TEXT REFERENCES shared_invoices_v3(id),disposition TEXT NOT NULL CHECK(disposition IN ('candidate','unmatched','review')),UNIQUE(txid,log_index))",
  "CREATE TABLE IF NOT EXISTS shared_delivery_v3(invoice_id TEXT PRIMARY KEY REFERENCES shared_invoices_v3(id),event_id TEXT UNIQUE NOT NULL REFERENCES shared_events_v3(event_id),state TEXT NOT NULL CHECK(state IN ('pending','hold','rendering','sending','accepted','review','unknown')),created_at INTEGER NOT NULL)",
  "CREATE TRIGGER IF NOT EXISTS shared_quote_immutable_v3 BEFORE UPDATE OF id,campaign_start,day,precision,ordinal,amount,issued_at,expires_at ON shared_invoices_v3 BEGIN SELECT RAISE(ABORT,'immutable reservation'); END",
  "CREATE TRIGGER IF NOT EXISTS shared_quote_no_delete_v3 BEFORE DELETE ON shared_invoices_v3 BEGIN SELECT RAISE(ABORT,'never reuse amounts'); END",
@@ -61,7 +61,7 @@ export function extractSharedEvents(receipt,txid){
 export function classifyShared(invoice,event){
  if(!invoice||invoice.amount!==event.amount||event.block_time<invoice.issued_at)return "unmatched";
  if(event.block_time>=invoice.expires_at||invoice.state!=="waiting")return "review";
- return "matched";
+ return "candidate";
 }
 // Match globally by reserved amount, NOT by customer-supplied invoice ID or claimed sender.
 // This permits shared exchange hot wallets. Exact amount cannot distinguish an accidental third-party transfer.
@@ -70,11 +70,11 @@ export async function recordSharedEvent(db,e,now=Date.now()){
  if(!hex(e?.txid,64)||!Number.isSafeInteger(e.log_index)||e.log_index<0||e.event_id!==e.txid+":"+e.log_index||!Number.isSafeInteger(e.amount)||e.amount<=0||!Number.isSafeInteger(e.block_time)||!hex(e.sender_hex,40))throw Error("invalid event");
  const previous=await db.prepare("SELECT * FROM shared_events_v3 WHERE event_id=?").bind(e.event_id).first();
  if(previous){if(previous.amount!==e.amount||previous.block_time!==e.block_time||previous.sender_hex!==e.sender_hex)throw Error("conflicting event");return previous.disposition;}
- const q=db.prepare("INSERT OR IGNORE INTO shared_events_v3(event_id,txid,log_index,amount,block_time,sender_hex,invoice_id,disposition) SELECT ?,?,?,?,?,?,i.id,CASE WHEN i.id IS NULL OR ?<i.issued_at THEN 'unmatched' WHEN ?>=i.expires_at OR i.state<>'waiting' THEN 'review' ELSE 'matched' END FROM (SELECT 1) LEFT JOIN shared_invoices_v3 i ON i.amount=?").bind(e.event_id,e.txid,e.log_index,e.amount,e.block_time,e.sender_hex,e.block_time,e.block_time,e.amount);
+ const q=db.prepare("INSERT OR IGNORE INTO shared_events_v3(event_id,txid,log_index,amount,block_time,sender_hex,invoice_id,disposition) SELECT ?,?,?,?,?,?,i.id,CASE WHEN i.id IS NULL OR ?<i.issued_at THEN 'unmatched' WHEN ?>=i.expires_at OR i.state<>'waiting' THEN 'review' ELSE 'candidate' END FROM (SELECT 1) LEFT JOIN shared_invoices_v3 i ON i.amount=?").bind(e.event_id,e.txid,e.log_index,e.amount,e.block_time,e.sender_hex,e.block_time,e.block_time,e.amount);
+ // Amount-only identification cannot prove payer intent (rounding/fee collisions).
+ // Record candidate and hold; no paid state or delivery from an unauthenticated receipt.
  await db.batch([q,
- db.prepare("UPDATE shared_invoices_v3 SET state='paid' WHERE state='waiting' AND id=(SELECT invoice_id FROM shared_events_v3 WHERE event_id=? AND disposition='matched')").bind(e.event_id),
- db.prepare("INSERT OR IGNORE INTO shared_delivery_v3(invoice_id,event_id,state,created_at) SELECT i.id,e.event_id,'pending',? FROM shared_invoices_v3 i JOIN shared_events_v3 e ON e.invoice_id=i.id WHERE e.event_id=? AND e.disposition='matched' AND i.state='paid'").bind(now,e.event_id),
- db.prepare("UPDATE shared_invoices_v3 SET state='review' WHERE id=(SELECT invoice_id FROM shared_events_v3 WHERE event_id=? AND disposition='review')").bind(e.event_id),
- db.prepare("UPDATE shared_delivery_v3 SET state=CASE WHEN state IN ('pending','rendering') THEN 'hold' ELSE 'review' END WHERE invoice_id=(SELECT invoice_id FROM shared_events_v3 WHERE event_id=? AND disposition='review') AND state NOT IN ('hold','review')").bind(e.event_id)]);
+ db.prepare("UPDATE shared_invoices_v3 SET state='review' WHERE id=(SELECT invoice_id FROM shared_events_v3 WHERE event_id=? AND disposition IN ('candidate','review')) AND state='waiting'").bind(e.event_id),
+ db.prepare("UPDATE shared_delivery_v3 SET state=CASE WHEN state IN ('pending','rendering') THEN 'hold' ELSE 'review' END WHERE invoice_id=(SELECT invoice_id FROM shared_events_v3 WHERE event_id=? AND disposition IN ('candidate','review')) AND state NOT IN ('hold','review')").bind(e.event_id)]);
  return (await db.prepare("SELECT disposition FROM shared_events_v3 WHERE event_id=?").bind(e.event_id).first()).disposition;
 }
