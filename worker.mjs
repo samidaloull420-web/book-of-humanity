@@ -66,12 +66,50 @@ async function joinPilot(request,env){
     return pilotPage("طلب غير صالح.",400);
   }catch{return pilotPage("تعذر تنفيذ اختبار التسجيل. راجع سجل الخادم.",503)}
 }
+
+// Public site key only. Secret remains in the production Worker environment.
+const turnstileSiteKey = "0x4AAAAAAGkDbNmCG14DyRqm";
+async function verifyTurnstile(request,env,token,action){
+  if(!env.TURNSTILE_SECRET_KEY)return {ok:false,reason:"configuration"};
+  if(typeof token!=="string"||!token||token.length>2048)return {ok:false,reason:"challenge"};
+  try{
+    const body=new URLSearchParams({secret:env.TURNSTILE_SECRET_KEY,response:token});
+    const ip=request.headers.get("CF-Connecting-IP");if(ip)body.set("remoteip",ip);
+    const response=await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify",{method:"POST",body,signal:AbortSignal.timeout(10000)});
+    if(!response.ok)return {ok:false,reason:"unavailable"};
+    const result=await response.json();
+    if(result.success===true&&result.hostname===officialHost&&result.action===action)return {ok:true};
+    const errors=Array.isArray(result["error-codes"])?result["error-codes"]:[];
+    return {ok:false,reason:errors.includes("invalid-input-secret")||errors.includes("missing-input-secret")?"configuration":errors.includes("internal-error")?"unavailable":"challenge"};
+  }catch{return {ok:false,reason:"unavailable"}}
+}
+function turnstileTestPage(message="",status=200,showForm=true){
+  const form=showForm?'<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script><form method="post" action="/security-test"><div class="cf-turnstile" data-sitekey="'+turnstileSiteKey+'" data-action="registration_test" data-theme="dark" data-size="flexible"></div><button type="submit">اختبار الحماية</button></form>':'<p><a href="/security-test">إعادة الاختبار</a></p>';
+  return new Response('<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>كتاب البشرية — اختبار الحماية</title><style>*{box-sizing:border-box}body{margin:0;background:#10151e;color:#f8f1e0;font:16px/1.8 system-ui,sans-serif}main{max-width:560px;margin:32px auto;padding:24px}h1,a{color:#e5ca91}button{display:block;width:100%;margin-top:20px;padding:14px;border:0;border-radius:8px;background:#e5ca91;color:#10151e;font:700 16px system-ui;cursor:pointer}</style><main><small dir="ltr">THE BOOK OF HUMANITY</small><h1>اختبار حماية التسجيل</h1><p>هذا الاختبار لا يسجل بيانات ولا يرسل بريداً ولا يستقبل دفعات.</p><p>'+esc(message)+'</p>'+form+'</main></html>',{status,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Robots-Tag":"noindex, nofollow","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY","Referrer-Policy":"same-origin","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; script-src https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"}});
+}
+async function handleSecurityTest(request,env){
+  const url=new URL(request.url);
+  if(url.hostname!==officialHost)return new Response("Use the official domain",{status:403});
+  if(request.method==="GET")return turnstileTestPage("أكمل التحقق من Cloudflare ثم اضغط زر الاختبار.");
+  if(request.method!=="POST")return turnstileTestPage("طريقة الطلب غير مسموحة.",405,false);
+  const origin=request.headers.get("Origin"),site=request.headers.get("Sec-Fetch-Site");
+  if(site==="cross-site"||(origin!==url.origin&&!((origin===null||origin==="null")&&site==="same-origin")))return turnstileTestPage("افتح الصفحة مباشرة في Chrome.",403,false);
+  const form=await smallForm(request);
+  const token=form?.get("cf-turnstile-response")||"";
+  const result=await verifyTurnstile(request,env,token,"registration_test");
+  if(result.ok)return turnstileTestPage("نجح التحقق الأمني من الخادم. تم التأكد من صحة رمز Turnstile والنطاق وإجراء الاختبار.",200,false);
+  if(result.reason==="configuration")return turnstileTestPage("إعدادات مفتاح الحماية السري غير مكتملة أو غير صحيحة.",503,false);
+  if(result.reason==="unavailable")return turnstileTestPage("تعذر الاتصال بخدمة التحقق. أعد فتح صفحة الاختبار.",503,false);
+  return turnstileTestPage("لم ينجح التحقق الأمني. افتح اختباراً جديداً وأكمل التحقق.",403,false);
+}
+
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
     if (["/api/mail-test","/api/registration-test","/api/official-mail-test"].includes(path)) return new Response("Completed test retired",{status:410});
-    if (path === "/join-test") return joinPilot(request, env);
+    if (path === "/join-test") return new Response("Completed registration pilot retired",{status:410});
+    if (path === "/security-test") return handleSecurityTest(request,env);
     if (path === "/api/status" && ["GET", "HEAD"].includes(request.method)) {
       let databaseReady = false;
       try {
@@ -79,7 +117,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.9", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.10", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
