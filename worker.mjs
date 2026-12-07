@@ -1313,7 +1313,7 @@ async function handleNPReadiness(request,env){
 
 // Single owner-only production pilot, hard-gated by separate explicit approval.
 // No public sales, payout, automatic fulfillment, or automatic create retries.
-function npLiveEnabled(env){return env.NOWPAYMENTS_OWNER_PILOT==="approved-one-test"}
+function npLiveEnabled(env){return false; /* Retired by owner request. No new provider pilot. */}
 async function npLiveSchema(db){
  await db.batch([
   db.prepare("CREATE TABLE IF NOT EXISTS np_owner_pilot (slot INTEGER PRIMARY KEY CHECK(slot=1),draft_id TEXT NOT NULL UNIQUE,order_id TEXT NOT NULL UNIQUE,payment_id TEXT UNIQUE,pay_address TEXT UNIQUE,created_at INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('creating','quoted','review')),amount_microusd INTEGER NOT NULL CHECK(amount_microusd=10000000))"),
@@ -1778,7 +1778,7 @@ async function humanityRegistrationWeb(request,env,action=""){
 // Commercial payment staging. No environment flags are enabled by this change.
 // An invoice is created at most once per verified draft. Ambiguous creates are held for review.
 function humanityCheckoutApproved(env){
- return humanityRegistrationApproved(env)&&humanityFulfillmentApproved(env)&&env.HUMANITY_PAYMENT_INSTRUCTIONS==="approved-instructions"&&env.HUMANITY_CHECKOUT_OPEN==="approved-commercial-checkout"&&env.HUMANITY_MERCHANT_APPROVAL==="verified-merchant-and-withdrawal"&&!!env.NOWPAYMENTS_API_KEY&&!!env.NOWPAYMENTS_IPN_SECRET;
+ return false; // NOWPayments commercial checkout retired by owner request. Do not re-enable through environment flags.
 }
 async function humanityCheckoutSchema(db){
  await db.batch([
@@ -1991,7 +1991,7 @@ async function handleHumanityLaunchAdmin(request,env){
  ["الشروط النهائية وإعداد التسجيل",humanityRegistrationApproved(env)],
  ["التسوية الدورية",env.HUMANITY_RECONCILIATION_OPEN==="approved-reconciliation"],
  ["تشغيل التسليم",humanityFulfillmentApproved(env)],
- ["فتح الدفع",humanityCheckoutApproved(env)]
+ ["بوابة الدفع السابقة: متوقفة بطلب المالك",!humanityCheckoutApproved(env)],["التحصيل المباشر: غير مفعّل بانتظار المراجعة القانونية",false]
  ];
  let schema=false;
  try{await humanityCommercialSchema(env.DB);await humanityCheckoutSchema(env.DB);schema=true}catch{}
@@ -2050,7 +2050,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.50", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.51", mode: "preview", checkoutEnabled: false, paymentGateway: "retired", directPaymentEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
