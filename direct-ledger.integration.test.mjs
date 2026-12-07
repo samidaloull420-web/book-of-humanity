@@ -6,7 +6,7 @@ import {initDirectLedger,reserveDirectInvoice,bindDirectAddress,settleDirectRece
 function adapter(){
  const raw=new DatabaseSync(":memory:");
  raw.exec("PRAGMA foreign_keys=ON");
- const db={prepare(sql){const st=raw.prepare(sql);let args=[];return {bind(...a){args=a;return this},run(){const r=st.run(...args);return {meta:{changes:Number(r.changes)}}},first(){return st.get(...args)||null}}},async batch(stmts){raw.exec("BEGIN");try{const r=stmts.map(s=>s.run());raw.exec("COMMIT");return r}catch(e){raw.exec("ROLLBACK");throw e}}};
+ const db={prepare(sql){let args=[];return {bind(...a){args=a;return this},run(){const r=raw.prepare(sql).run(...args);return {meta:{changes:Number(r.changes)}}},first(){return raw.prepare(sql).get(...args)||null}}},async batch(stmts){raw.exec("BEGIN");try{const r=stmts.map(s=>s.run());raw.exec("COMMIT");return r}catch(e){raw.exec("ROLLBACK");throw e}}};
  return {raw,db};
 }
 const startUTC="2030-01-01T00:00:00Z",now=Date.parse(startUTC)+4*86400000+1000,walletId="f".repeat(64),termsVersion="test-1";
