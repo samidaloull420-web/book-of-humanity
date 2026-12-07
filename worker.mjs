@@ -4,7 +4,7 @@ function mailTestReply(message, status = 200, form = false) {
     ? '<form method="post" action="/api/mail-test"><label>رمز الاختبار الخاص <input type="password" name="token" minlength="24" maxlength="200" required autocomplete="off"></label><p><button type="submit">إرسال رسالة الاختبار</button></p></form>'
     : '<p>' + message + '</p>';
   return new Response('<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>اختبار البريد</title><body><h2>اختبار البريد — كتاب البشرية</h2>' + content + '</body></html>', {
-    status, headers: {"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"}
+    status, headers: {"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY","Referrer-Policy":"same-origin","Content-Security-Policy":"default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"}
   });
 }
 async function tokenMatches(input, expected) {
@@ -18,7 +18,11 @@ async function tokenMatches(input, expected) {
 async function handleMailTest(request, env) {
   if (request.method === "GET") return mailTestReply("",200,true);
   if (request.method !== "POST") return mailTestReply("Method not allowed",405);
-  if (request.headers.get("Origin") !== new URL(request.url).origin) return mailTestReply("طلب غير مسموح",403);
+  const origin = request.headers.get("Origin");
+  const site = request.headers.get("Sec-Fetch-Site");
+  // Some in-app browsers omit or redact Origin for same-origin form posts.
+  // Only accept that fallback with a same-origin fetch metadata signal.
+  if (site === "cross-site" || (origin !== new URL(request.url).origin && !((origin === null || origin === "null") && site === "same-origin"))) return mailTestReply("طلب غير مسموح. افتح صفحة الاختبار مباشرة في Chrome ثم أعد المحاولة.",403);
   if (!request.headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded")) return mailTestReply("طلب غير صالح",400);
   if (!env.MAIL_TEST_TOKEN || env.MAIL_TEST_TOKEN.length < 24 || !env.MAIL_TEST_TO || !env.RESEND_API_KEY) return mailTestReply("إعدادات الاختبار غير مكتملة",503);
   if (Number(request.headers.get("Content-Length") || 0) > 1024) return mailTestReply("طلب غير صالح",413);
@@ -51,7 +55,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.5", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.6", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
