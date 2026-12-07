@@ -1496,7 +1496,7 @@ async function humanityBrowserPDF(env,kind,lang,record=null){
  return {content:btoa(raw),size:bytes.length};
 }
 function humanityPDFRenderForm(env,message="",status=200,draft=""){
- return pilotPage('<h2>اختبار PDF العربي والإنجليزي</h2><p>إنشاء ملف PDF واحد يضم الشهادة والصفحة والغلاف (ثلاث صفحات A4) في طلب طباعة واحد وإرساله إلى بريد المشروع فقط. لا تستخدم هذه التجربة بيانات مشترين أو مدفوعات.</p><p>ربط محرك الطباعة: '+(env.BROWSER?'موجود':'غير موجود')+'</p><p>'+esc(message)+'</p><form method="post" action="/document-pdf-test">'+ownerField+'<label>لغة النموذج<select name="lang" style="display:block;width:100%;padding:10px"><option value="ar">العربية</option><option value="en">English</option></select></label><label>رقم مسودة موثقة (اختياري للتنزيل الشخصي فقط)<input name="draft" dir="ltr" maxlength="36" value="'+esc(uuidFormat.test(draft)?draft:"")+'"></label><button name="action" value="download">تنزيل PDF مباشرة (بدون بريد)</button><p></p><button name="action" value="email">إنشاء وإرسال ملف PDF المجمع</button></form><p>إرسال واحد لكل لغة. لا تُعاد محاولة البريد تلقائياً عند عدم وضوح النتيجة. التنزيل مستقل عن الإرسال.</p>',status);
+ return pilotPage('<h2>اختبار PDF العربي والإنجليزي</h2><p>إنشاء ملف PDF واحد يضم الشهادة والصفحة والغلاف (ثلاث صفحات A4) في طلب طباعة واحد وإرساله إلى بريد المشروع فقط. لا تستخدم هذه التجربة بيانات مشترين أو مدفوعات.</p><p>ربط محرك الطباعة: '+(env.BROWSER?'موجود':'غير موجود')+'</p><p>'+esc(message)+'</p><form method="post" action="/document-pdf-test">'+ownerField+'<label>لغة النموذج<select name="lang" style="display:block;width:100%;padding:10px"><option value="ar">العربية</option><option value="en">English</option></select></label><label>رقم مسودة موثقة (اختياري للتخصيص)<input name="draft" dir="ltr" maxlength="36" value="'+esc(uuidFormat.test(draft)?draft:"")+'"></label><button name="action" value="download">تنزيل PDF مباشرة (بدون بريد)</button><p></p><button name="action" value="email">إرسال PDF إلى بريد المشروع</button></form><p>إرسال واحد لكل لغة. لا تُعاد محاولة البريد تلقائياً عند عدم وضوح النتيجة. التنزيل مستقل عن الإرسال.</p>',status);
 }
 async function handleHumanityPDFRenderTest(request,env){
  const url=new URL(request.url);
@@ -1512,7 +1512,7 @@ async function handleHumanityPDFRenderTest(request,env){
  if(!["ar","en"].includes(lang))return humanityPDFRenderForm(env,"لغة غير صالحة.",400);
  const db=env.DB,id="humanity-print-v1-"+lang;
  if(form.get("action")==="download")return humanityPDFDownload(env,lang,String(form.get("draft")||"").trim());
- if(String(form.get("draft")||"").trim())return humanityPDFRenderForm(env,"التنزيل الشخصي فقط متاح للمسودة. لم يُرسل بريد.",400);
+ if(String(form.get("draft")||"").trim())return humanityPersonalMailTest(env,lang,String(form.get("draft")||"").trim());
  if(!env.RESEND_API_KEY||!env.MAIL_TEST_TO)return humanityPDFRenderForm(env,"إعدادات البريد غير مكتملة.",503);
  try{
   await db.prepare("CREATE TABLE IF NOT EXISTS bilingual_pdf_test (id TEXT PRIMARY KEY,state TEXT NOT NULL CHECK(state IN ('rendering','render_error','sending','accepted','review','unknown')),updated_at INTEGER NOT NULL,provider_id TEXT)").run();
@@ -1568,6 +1568,48 @@ async function humanityPDFDownload(env,lang,draft=""){
  }
 }
 
+
+async function humanityPersonalMailTest(env,lang,draft){
+ if(!uuidFormat.test(draft)||!env.MAIL_TEST_TO||!env.RESEND_API_KEY)return humanityPDFRenderForm(env,"المسودة أو إعدادات البريد غير صالحة.",400,draft);
+ const db=env.DB,id="humanity-personal-mail-v1-"+draft+"-"+lang;
+ const answer=(m,code=200)=>humanityPDFRenderForm(env,m,code,draft);
+ try{
+  const record=await db.prepare("SELECT name,country,message FROM registration_demo_drafts WHERE id=? AND email=? AND status='verified_test_draft' AND amount_microusd=10000000").bind(draft,env.MAIL_TEST_TO.trim().toLowerCase()).first();
+  if(!record)return answer("لا توجد مسودة اختبار موثقة لبريد المالك.",404);
+  await db.batch([
+   db.prepare("CREATE TABLE IF NOT EXISTS personal_pdf_mail_test(id TEXT PRIMARY KEY,state TEXT NOT NULL CHECK(state IN ('rendering','render_error','sending','accepted','review','unknown')),diagnostic TEXT NOT NULL,updated_at INTEGER NOT NULL,provider_id TEXT)"),
+   db.prepare("CREATE TABLE IF NOT EXISTS bilingual_pdf_download_limit(slot INTEGER PRIMARY KEY CHECK(slot=1),last_request INTEGER NOT NULL)")
+  ]);
+  const old=await db.prepare("SELECT state,diagnostic FROM personal_pdf_mail_test WHERE id=?").bind(id).first();
+  if(old&&old.state!=="render_error")return answer("حالة محاولة الإرسال السابقة: "+old.state+" | "+old.diagnostic+". لا إعادة إرسال تلقائية.");
+  const now=Date.now();
+  const limit=await db.prepare("INSERT INTO bilingual_pdf_download_limit(slot,last_request) VALUES(1,?) ON CONFLICT(slot) DO UPDATE SET last_request=excluded.last_request WHERE bilingual_pdf_download_limit.last_request<=?").bind(now,now-60000).run();
+  if(Number(limit.meta?.changes)!==1)return answer("تم استخدام محرك الطباعة خلال الدقيقة السابقة. لا يُرسل بريد.",429);
+  const claim=await db.prepare("INSERT INTO personal_pdf_mail_test(id,state,diagnostic,updated_at) VALUES(?,'rendering','not-sent',?) ON CONFLICT(id) DO UPDATE SET state='rendering',diagnostic='not-sent',updated_at=excluded.updated_at WHERE personal_pdf_mail_test.state='render_error'").bind(id,now).run();
+  if(Number(claim.meta?.changes)!==1)return answer("المحاولة محجوزة بالفعل.",409);
+  let pdf;
+  try{pdf=await humanityBrowserPDF(env,"bundle",lang,record)}
+  catch(e){
+   const why=/^render-http-\d{3}$/.test(e?.message||"")?e.message:"render-failed";
+   await db.prepare("UPDATE personal_pdf_mail_test SET state='render_error',diagnostic=?,updated_at=? WHERE id=? AND state='rendering'").bind(why,Date.now(),id).run();
+   return answer("لم يكتمل توليد الملف: "+why+". لم يُرسل بريد.",502);
+  }
+  const send=await db.prepare("UPDATE personal_pdf_mail_test SET state='sending',diagnostic='request-started',updated_at=? WHERE id=? AND state='rendering'").bind(Date.now(),id).run();
+  if(Number(send.meta?.changes)!==1)return answer("تعذر حجز الإرسال.",409);
+  let state="unknown",diagnostic="network-error",providerId=null;
+  try{
+   const res=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":id},redirect:"error",signal:AbortSignal.timeout(20000),body:JSON.stringify({from:sender,to:[env.MAIL_TEST_TO],subject:"The Book of Humanity - Private personalized PDF test",text:"Owner-only personalized registration document test. No purchase, payment or publication. The attached PDF contains a certificate, personal page and cover.",attachments:[{filename:"Humanity-TEST-personal-"+lang+".pdf",content:pdf.content}]})});
+   diagnostic="HTTP "+res.status;
+   let data=null;try{data=await res.json()}catch{diagnostic+=" invalid-response"}
+   if(res.ok&&typeof data?.id==="string"&&/^[a-zA-Z0-9-]{1,100}$/.test(data.id)){state="accepted";providerId=data.id}
+   else if(res.status>=400&&res.status<500&&res.status!==408&&res.status!==429)state="review";
+   else if(res.ok)diagnostic+=" missing-confirmation";
+  }catch(e){diagnostic=e?.name==="TimeoutError"||e?.name==="AbortError"?"request-timeout":"network-error";}
+  await db.prepare("UPDATE personal_pdf_mail_test SET state=?,diagnostic=?,provider_id=?,updated_at=? WHERE id=? AND state='sending'").bind(state,diagnostic,providerId,Date.now(),id).run();
+  return answer("حجم الملف "+Math.ceil(pdf.size/1024)+" KB | البريد: "+state+" | "+diagnostic+". "+(state==="accepted"?"تم قبول الإرسال لدى المزود؛ افحص الوارد.":"لم يتأكد التسليم؛ لا تعاود الإرسال."),state==="accepted"?200:502);
+ }catch{return answer("تعذر إكمال المحاولة. راجع الحالة قبل إعادة الطلب.",503)}
+}
+
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async fetch(request, env) {
@@ -1606,7 +1648,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.40", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.41", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
