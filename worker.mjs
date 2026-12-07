@@ -272,7 +272,7 @@ async function handleDeliveryTest(request,env){
 
 
 // Minimal print PDF rehearsal, deliberately ASCII only. Final multilingual typesetting is not enabled.
-function demoPDF(row,kind){
+function demoPDF(row,kind,paidPilot=false){
   const values=[row.name,row.country,row.message,row.order_ref].map(x=>String(x||""));
   if(values.some(x=>/[^\x20-\x7e\r\n\t]/.test(x)))throw new Error("multilingual-renderer-required");
   const [name,country,message,ref]=values.map(x=>x.replace(/[\r\n\t]+/g," ").trim());
@@ -290,7 +290,7 @@ function demoPDF(row,kind){
   y-=8;
   for(const v of wrap(country,48)){line(50,y,15,v);y-=21}
   y-=28;
-  const words=kind==="certificate"?"This sample acknowledges participation in the Book of Humanity. No purchase or payment has been made.":message;
+  const words=kind==="certificate"?(paidPilot?"Private paid integration test. This sample is not a commercial receipt or final publication certificate.":"This sample acknowledges participation in the Book of Humanity. No purchase or payment has been made."):message;
   for(const v of wrap(words,58)){if(y<125)throw new Error("layout-overflow");line(50,y,13,v);y-=19}
   line(50,105,10,"DEMO ORDER: "+ref);
   line(50,76,11,"One humanity. One hope. One future.","F2");
@@ -1191,8 +1191,9 @@ async function handleNPIPN(request,env){
     try{
      const row=await env.DB.prepare("SELECT * FROM np_owner_pilot WHERE slot=1 AND payment_id=? AND state='quoted'").bind(paymentId).first();
      if(row&&payload.order_id===row.order_id){
+      await npLiveSchema(env.DB);
       const observed=await npObserve(env,row,"ipn");
-      if(observed.http===200)return npIPNReply(200,"Owner pilot observation recorded; no fulfillment");
+      if(observed.http===200)return npIPNReply(200,"Owner pilot observation recorded; public fulfillment disabled");
      }
     }catch{}
    }
@@ -1307,7 +1308,8 @@ async function npLiveSchema(db){
  await db.batch([
   db.prepare("CREATE TABLE IF NOT EXISTS np_owner_pilot (slot INTEGER PRIMARY KEY CHECK(slot=1),draft_id TEXT NOT NULL UNIQUE,order_id TEXT NOT NULL UNIQUE,payment_id TEXT UNIQUE,pay_address TEXT UNIQUE,created_at INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('creating','quoted','review')),amount_microusd INTEGER NOT NULL CHECK(amount_microusd=10000000))"),
   db.prepare("CREATE TABLE IF NOT EXISTS np_owner_observations (payment_id TEXT NOT NULL,observed_at INTEGER NOT NULL,provider_status TEXT NOT NULL,decision TEXT NOT NULL,paid_microusd INTEGER,source TEXT NOT NULL CHECK(source IN ('owner','ipn')),PRIMARY KEY(payment_id,observed_at,source))"),
-  db.prepare("CREATE TABLE IF NOT EXISTS np_owner_delivery_gate (payment_id TEXT PRIMARY KEY REFERENCES np_owner_pilot(payment_id),order_id TEXT NOT NULL UNIQUE,draft_id TEXT NOT NULL UNIQUE,amount_microusd INTEGER NOT NULL CHECK(amount_microusd=10000000),state TEXT NOT NULL CHECK(state IN ('eligible','hold')),updated_at INTEGER NOT NULL,reason TEXT NOT NULL)")
+  db.prepare("CREATE TABLE IF NOT EXISTS np_owner_delivery_gate (payment_id TEXT PRIMARY KEY REFERENCES np_owner_pilot(payment_id),order_id TEXT NOT NULL UNIQUE,draft_id TEXT NOT NULL UNIQUE,amount_microusd INTEGER NOT NULL CHECK(amount_microusd=10000000),state TEXT NOT NULL CHECK(state IN ('eligible','hold')),updated_at INTEGER NOT NULL,reason TEXT NOT NULL)"),
+  db.prepare("CREATE TABLE IF NOT EXISTS np_owner_pdf_outbox (payment_id TEXT PRIMARY KEY REFERENCES np_owner_delivery_gate(payment_id),order_id TEXT NOT NULL UNIQUE,state TEXT NOT NULL CHECK(state IN ('pending','sending','accepted','review','unknown')),updated_at INTEGER NOT NULL,provider_id TEXT)")
  ]);
 }
 async function npLiveRequest(env,path,body){
@@ -1326,19 +1328,26 @@ async function npObserve(env,row,source){
  const safeStatus=/^[a-z_]{1,32}$/.test(status)?status:"unknown";
  const now=Date.now();
  const statements=[env.DB.prepare("INSERT OR IGNORE INTO np_owner_observations(payment_id,observed_at,provider_status,decision,paid_microusd,source) VALUES(?,?,?,?,?,?)").bind(row.payment_id,now,safeStatus,decision,npMicro(remote?.actually_paid),source)];
- // This gate does not send documents, alter public sales or credit revenue.
+ // This gate can queue a private owner test only; never public sales or revenue.
  // A hold is sticky; no later or out-of-order observation clears it automatically.
  const gateState=npGateDecision(decision);
  if(npLiveEnabled(env)&&gateState){
   statements.push(env.DB.prepare("INSERT INTO np_owner_delivery_gate(payment_id,order_id,draft_id,amount_microusd,state,updated_at,reason) SELECT payment_id,order_id,draft_id,amount_microusd,?,?,? FROM np_owner_pilot WHERE slot=1 AND payment_id=? AND order_id=? AND draft_id=? AND state='quoted' ON CONFLICT(payment_id) DO UPDATE SET state=CASE WHEN np_owner_delivery_gate.state='hold' OR excluded.state='hold' THEN 'hold' ELSE 'eligible' END,updated_at=MAX(np_owner_delivery_gate.updated_at,excluded.updated_at),reason=CASE WHEN np_owner_delivery_gate.state='hold' THEN np_owner_delivery_gate.reason ELSE excluded.reason END").bind(gateState,now,decision,row.payment_id,row.order_id,row.draft_id));
  }
+ if(npLiveEnabled(env)&&decision==="eligible"){
+  statements.push(env.DB.prepare("INSERT OR IGNORE INTO np_owner_pdf_outbox(payment_id,order_id,state,updated_at) SELECT payment_id,order_id,'pending',? FROM np_owner_delivery_gate WHERE payment_id=? AND order_id=? AND draft_id=? AND state='eligible'").bind(now,row.payment_id,row.order_id,row.draft_id));
+ }
  await env.DB.batch(statements);
  const gate=await env.DB.prepare("SELECT state FROM np_owner_delivery_gate WHERE payment_id=? AND order_id=? AND draft_id=?").bind(row.payment_id,row.order_id,row.draft_id).first();
- return {decision,http:result.http,status:safeStatus,gate:gate?.state||"not-issued"};
+ let delivery="not-issued";
+ if(npLiveEnabled(env)&&decision==="eligible"&&gate?.state==="eligible"){
+  try{delivery=await npOwnerPDFDispatch(env,row)}catch{delivery="review-required"}
+ }
+ return {decision,http:result.http,status:safeStatus,gate:gate?.state||"not-issued",delivery};
 }
 function npOwnerForm(env,id="",message="",status=200){
  const enabled=npLiveEnabled(env);
- return pilotPage('<h2>ربط طلب تجريبي بفاتورة المزود</h2><p>هذه الصفحة خاصة بالمالك. لا تفتح المبيعات للجمهور. إنشاء فاتورة فعلية '+(enabled?'مسموح لاختبار واحد فقط بعد الموافقة الصريحة':'مقفل إلى حين تأكيد الأهلية والرسوم')+'.</p><p>'+esc(message)+'</p><form method="post" action="/gateway-order-pilot">'+ownerField+'<label>رقم المسودة الموثقة<input name="draft" dir="ltr" maxlength="36" value="'+esc(uuidFormat.test(id)?id:"")+'" required></label><button name="action" value="preflight">فحص جاهزية الفاتورة دون إنشائها</button><p><button name="action" value="status">قراءة حالة فاتورة موجودة</button></p>'+(enabled?'<label><input type="checkbox" name="confirm" value="yes"> أوافق على إنشاء فاتورة حقيقية واحدة للاختبار فقط دون تحويل تلقائي.</label><button name="action" value="create">إنشاء فاتورة الاختبار الحقيقية</button>':'')+'</form><p>لن يرسل هذا المسار أموالًا أو وثائق تجارية، ولا يعرض عنوان دفع. يجب مراجعة نتيجة الفاتورة وتكلفة الاختبار أولًا.</p>',status);
+ return pilotPage('<h2>ربط طلب تجريبي بفاتورة المزود</h2><p>هذه الصفحة خاصة بالمالك. لا تفتح المبيعات للجمهور. إنشاء فاتورة فعلية '+(enabled?'مسموح لاختبار واحد فقط بعد الموافقة الصريحة':'مقفل إلى حين تأكيد الأهلية والرسوم')+'.</p><p>'+esc(message)+'</p><form method="post" action="/gateway-order-pilot">'+ownerField+'<label>رقم المسودة الموثقة<input name="draft" dir="ltr" maxlength="36" value="'+esc(uuidFormat.test(id)?id:"")+'" required></label><button name="action" value="preflight">فحص جاهزية الفاتورة دون إنشائها</button><p><button name="action" value="status">قراءة حالة فاتورة موجودة</button></p>'+(enabled?'<label><input type="checkbox" name="confirm" value="yes"> أوافق على إنشاء فاتورة حقيقية واحدة للاختبار فقط دون تحويل تلقائي.</label><button name="action" value="create">إنشاء فاتورة الاختبار الحقيقية</button>':'')+'</form><p>لن يرسل هذا المسار أموالًا أو وثائق تجارية، ولا يعرض عنوان دفع. بعد الدفع التجريبي المؤكد فقط قد يرسل ملفين تجريبيين إلى بريد المالك. يجب مراجعة نتيجة الفاتورة وتكلفة الاختبار أولًا.</p>',status);
 }
 async function handleNPOwnerOrder(request,env){
  const url=new URL(request.url);
@@ -1361,7 +1370,7 @@ async function handleNPOwnerOrder(request,env){
    if(!row||row.draft_id!==id)return npOwnerForm(env,id,"لا توجد فاتورة لهذا الطلب.",404);
    if(row.state!=="quoted")return npOwnerForm(env,id,"محاولة إنشاء سابقة تحتاج مراجعة يدوية لدى المزود. لا تكرر الإنشاء.",409);
    const result=await npObserve(env,row,"owner");
-   return npOwnerForm(env,id,"رقم الدفع: "+row.payment_id+" | حالة المزود: "+(result.status||"غير متاحة")+" | القرار: "+result.decision+" | حق التسليم التجريبي: "+(result.gate||"not-issued")+" | HTTP "+result.http);
+   return npOwnerForm(env,id,"رقم الدفع: "+row.payment_id+" | حالة المزود: "+(result.status||"غير متاحة")+" | القرار: "+result.decision+" | حق التسليم التجريبي: "+(result.gate||"not-issued")+" | إرسال الوثائق التجريبية: "+(result.delivery||"not-issued")+" | HTTP "+result.http);
   }
   const query=new URLSearchParams({currency_from:"usdttrc20",currency_to:"usdttrc20",is_fixed_rate:"false",is_fee_paid_by_user:"false"});
   const minimum=await npLiveRequest(env,"min-amount?"+query);
@@ -1397,6 +1406,36 @@ function npGateDecision(decision){
 function npGateChecks(){
  const cases=[["دفع مطابق مكتمل","eligible","eligible"],["قيد الانتظار","pending",null],["دفعة جزئية","partial",null],["مبلغ يحتاج مراجعة","review","hold"],["دفع مغلق أو مسترد","closed","hold"],["عدم تطابق الهوية","identity-mismatch","hold"],["عدم تطابق الفاتورة","quote-mismatch","hold"],["انقطاع المزود","provider-unavailable",null]];
  return cases.map(([label,d,want])=>[label,npGateDecision(d)===want]);
+}
+
+
+// Owner-only paid pilot delivery. Test documents are deliberately watermarked.
+// A single dispatch claim is never automatically reset, even after ambiguous network errors.
+async function npOwnerPDFDispatch(env,row){
+ if(!npLiveEnabled(env)||!env.RESEND_API_KEY||!env.MAIL_TEST_TO)return "not-configured";
+ const db=env.DB;
+ const record=await db.prepare("SELECT d.name,d.country,d.message,d.email,p.order_id AS order_ref,o.state FROM np_owner_pdf_outbox o JOIN np_owner_pilot p ON p.payment_id=o.payment_id JOIN np_owner_delivery_gate g ON g.payment_id=p.payment_id JOIN registration_demo_drafts d ON d.id=p.draft_id WHERE p.slot=1 AND p.payment_id=? AND p.order_id=? AND p.draft_id=? AND p.state='quoted' AND g.state='eligible' AND d.status='verified_test_draft' AND d.amount_microusd=10000000").bind(row.payment_id,row.order_id,row.draft_id).first();
+ if(!record||record.email!==env.MAIL_TEST_TO.trim().toLowerCase())return "not-eligible";
+ if(record.state!=="pending")return record.state;
+ let certificate,page;
+ try{
+  certificate=demoPDF(record,"certificate",true);
+  page=demoPDF(record,"page",true);
+ }catch{
+  await db.prepare("UPDATE np_owner_pdf_outbox SET state='review',updated_at=? WHERE payment_id=? AND state='pending'").bind(Date.now(),row.payment_id).run();
+  return "review";
+ }
+ const claim=await db.prepare("UPDATE np_owner_pdf_outbox SET state='sending',updated_at=? WHERE payment_id=? AND order_id=? AND state='pending' AND EXISTS(SELECT 1 FROM np_owner_delivery_gate g WHERE g.payment_id=np_owner_pdf_outbox.payment_id AND g.order_id=np_owner_pdf_outbox.order_id AND g.state='eligible')").bind(Date.now(),row.payment_id,row.order_id).run();
+ if(Number(claim.meta?.changes)!==1)return "already-claimed-or-held";
+ let state="unknown",providerId=null;
+ try{
+  const res=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":"humanity-owner-paid-pilot-"+row.payment_id},redirect:"error",signal:AbortSignal.timeout(10000),body:JSON.stringify({from:sender,to:[env.MAIL_TEST_TO],subject:"The Book of Humanity - Owner paid pilot documents",text:"Private integration-test documents. Not for publication. This email is triggered by a matching payment status verified directly with the payment provider; it is not a commercial receipt.",attachments:[{filename:"Humanity-TEST-certificate.pdf",content:certificate},{filename:"Humanity-TEST-page.pdf",content:page}]})});
+  let body=null;try{body=await res.json()}catch{}
+  if(res.ok&&typeof body?.id==="string"&&/^[a-zA-Z0-9-]{1,100}$/.test(body.id)){state="accepted";providerId=body.id}
+  else if(res.status>=400&&res.status<500&&res.status!==408&&res.status!==429)state="review";
+ }catch{}
+ await db.prepare("UPDATE np_owner_pdf_outbox SET state=?,provider_id=?,updated_at=? WHERE payment_id=? AND state='sending'").bind(state,providerId,Date.now(),row.payment_id).run();
+ return state;
 }
 
 // Initial service layer. Sales and data collection stay disabled.
@@ -1435,7 +1474,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.33", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.34", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
