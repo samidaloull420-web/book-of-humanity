@@ -13,7 +13,7 @@ const pilotId = "owner-checkout-v1";
 const sender = "The Book of Humanity <support@onehumanitybook.com>";
 const esc = value => String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 function pilotPage(body,status=200){
-  return new Response('<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>كتاب البشرية | التسجيل التجريبي</title><style>*{box-sizing:border-box}body{margin:0;background:#10151e;color:#f8f1e0;font:16px/1.7 system-ui,sans-serif}main{max-width:630px;margin:24px auto;padding:24px}h1,h2{color:#e5ca91}label{display:block;margin:12px 0}input:not([type=checkbox]),textarea{display:block;width:100%;padding:12px;border:1px solid #596474;background:#1c2533;color:white;border-radius:8px;font:inherit}button{width:100%;padding:14px;border:0;border-radius:8px;background:#e5ca91;color:#10151e;font:700 16px system-ui;cursor:pointer}small{color:#c4cedb}article{padding:22px;border:1px solid #b99a60;border-radius:10px;white-space:pre-wrap;overflow-wrap:anywhere}a{color:#e5ca91}</style><body><main><small dir="ltr">THE BOOK OF HUMANITY · FOUNDING EDITION 2026–2027</small><h1>اختبار التسجيل والطلب</h1><p>اختبار للمالك فقط. لا شراء ولا نشر ولا مدفوعات. استخدم بياناتاً تجريبية، لا بيانات عملاء.</p>'+body+'</main></body></html>',{status,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY","Referrer-Policy":"same-origin","X-Robots-Tag":"noindex, nofollow","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; script-src https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"}});
+  return new Response('<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>كتاب البشرية | التسجيل التجريبي</title><style>*{box-sizing:border-box}body{margin:0;background:#10151e;color:#f8f1e0;font:16px/1.7 system-ui,sans-serif}main{max-width:630px;margin:24px auto;padding:24px}h1,h2{color:#e5ca91}label{display:block;margin:12px 0}input:not([type=checkbox]),textarea{display:block;width:100%;padding:12px;border:1px solid #596474;background:#1c2533;color:white;border-radius:8px;font:inherit}button{width:100%;padding:14px;border:0;border-radius:8px;background:#e5ca91;color:#10151e;font:700 16px system-ui;cursor:pointer}small{color:#c4cedb}article{padding:22px;border:1px solid #b99a60;border-radius:10px;white-space:pre-wrap;overflow-wrap:anywhere}a{color:#e5ca91}</style><body><main><small dir="ltr">THE BOOK OF HUMANITY · FOUNDING EDITION 2026–2027</small><h1>اختبار التسجيل والطلب</h1><p>اختبار للمالك فقط. لا شراء ولا نشر ولا مدفوعات. استخدم بياناتاً تجريبية، لا بيانات عملاء.</p>'+body+'</main></body></html>',{status,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY","Referrer-Policy":"same-origin","X-Robots-Tag":"noindex, nofollow","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"}});
 }
 function checkoutChallenge(action){return '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script><div class="cf-turnstile" data-sitekey="'+turnstileSiteKey+'" data-action="'+action+'" data-theme="dark" data-size="flexible"></div>'}
 const ownerField='<label>رمز الاختبار الخاص بالمالك<input type="password" name="token" minlength="24" maxlength="200" autocomplete="off" required></label>';
@@ -366,10 +366,10 @@ async function validClaimedTronAddress(address){
   }catch{return false}
 }
 function walletProofForm(message="",status=200){
-  return pilotPage('<h2>اختبار إثبات ملكية المحفظة</h2><p>الاختبار الأول يستخدم مفتاحاً اصطناعياً معروفاً للاختبار فقط، ولا يحتاج إلى فتح محفظتك. لا ترسل كلمات الاسترداد أو المفاتيح الخاصة ولا تحوّل أموالاً.</p><p>'+esc(message)+'</p><form method="post" action="/wallet-proof-test">'+ownerField+'<button name="action" value="selftest">تشغيل اختبار التوقيع الأمني</button><p><label>عنوان TRON العام (للاختبار الخارجي فقط)<input name="walletAddress" dir="ltr" maxlength="34"></label></p><p><button name="action" value="challenge">إنشاء رسالة توقيع لمحفظة خارجية (اختياري)</button></p></form>',status);
+  return pilotPage('<h2>اختبار إثبات ملكية المحفظة</h2><p>الاختبار الأول يستخدم مفتاحاً اصطناعياً معروفاً للاختبار فقط، ولا يحتاج إلى فتح محفظتك. لا ترسل كلمات الاسترداد أو المفاتيح الخاصة ولا تحوّل أموالاً.</p><p>'+esc(message)+'</p><form method="post" action="/wallet-proof-test">'+ownerField+'<button name="action" value="selftest">تشغيل اختبار التوقيع الأمني</button><p><button type="button" id="connect-wallet">ربط محفظة TronLink</button></p><p id="wallet-status" role="status"></p><p><label>عنوان TRON العام (للاختبار الخارجي فقط)<input id="wallet-address" name="walletAddress" dir="ltr" maxlength="34"></label></p><p><button name="action" value="challenge">إنشاء رسالة توقيع لمحفظة خارجية (اختياري)</button></p></form><script src="/wallet-pilot.js" defer></script><p><a href="/owner-flow">متابعة حالة الطلب التجريبي</a></p>',status);
 }
 function signatureForm(row,message=""){
-  return pilotPage('<h2>رسالة إثبات الملكية التجريبية</h2><p>وقّع النص التالي حرفياً باستخدام محفظة تدعم TIP-191، لا توقّع معاملة مالية. هذا الاختبار لا يتطلب أي دفع.</p><textarea readonly rows="10" dir="ltr">'+esc(row.message)+'</textarea><p>'+esc(message)+'</p><form method="post" action="/wallet-proof-test">'+ownerField+'<label>التوقيع العام الناتج من المحفظة<textarea name="signature" dir="ltr" rows="3" maxlength="132" required></textarea></label><button name="action" value="verify">التحقق من التوقيع وربط المحفظة بالطلب التجريبي</button></form>');
+  return pilotPage('<h2>رسالة إثبات الملكية التجريبية</h2><p>وقّع النص التالي حرفياً باستخدام محفظة تدعم TIP-191، لا توقّع معاملة مالية. هذا الاختبار لا يتطلب أي دفع.</p><textarea id="wallet-message" readonly rows="10" dir="ltr">'+esc(row.message)+'</textarea><p>'+esc(message)+'</p><form method="post" action="/wallet-proof-test">'+ownerField+'<button type="button" id="sign-wallet">توقيع رسالة إثبات الملكية بالمحفظة</button><p id="wallet-status" role="status"></p><label>التوقيع العام الناتج من المحفظة<textarea id="wallet-signature" name="signature" dir="ltr" rows="3" maxlength="132" required></textarea></label><button name="action" value="verify">التحقق من التوقيع وربط المحفظة بالطلب التجريبي</button></form><script src="/wallet-pilot.js" defer></script>');
 }
 async function handleWalletProofTest(request,env){
  const url=new URL(request.url);
@@ -413,10 +413,12 @@ async function handleWalletProofTest(request,env){
   if(action==="challenge"){
    const claimed=(form.get("walletAddress")||"").trim();
    if(!await validClaimedTronAddress(claimed))return walletProofForm("أدخل عنوان TRON عاماً وصحيحاً.",400);
+   if(claimed===await base58TronAddress(recipientHex))return walletProofForm("استخدم محفظة اختبار منفصلة عن محفظة استقبال المشروع.",400);
    const nonce=crypto.randomUUID(),expires=now+600,msg=walletChallengeMessage(order.order_ref,nonce,expires,claimed);
-   await env.DB.prepare("INSERT INTO wallet_proof_demo_v2(order_ref,claimed_address,nonce,message,expires_at,state) VALUES(?,?,?,?,?,'pending') ON CONFLICT(order_ref) DO UPDATE SET claimed_address=excluded.claimed_address,nonce=excluded.nonce,message=excluded.message,expires_at=excluded.expires_at WHERE wallet_proof_demo_v2.state='pending' AND wallet_proof_demo_v2.expires_at<?").bind(order.order_ref,claimed,nonce,msg,expires,now).run();
+   await env.DB.prepare("INSERT INTO wallet_proof_demo_v2(order_ref,claimed_address,nonce,message,expires_at,state) VALUES(?,?,?,?,?,'pending') ON CONFLICT(order_ref) DO UPDATE SET claimed_address=excluded.claimed_address,nonce=excluded.nonce,message=excluded.message,expires_at=excluded.expires_at WHERE wallet_proof_demo_v2.state='pending' AND (wallet_proof_demo_v2.expires_at<? OR wallet_proof_demo_v2.claimed_address=?)").bind(order.order_ref,claimed,nonce,msg,expires,now,claimed).run();
    const row=await env.DB.prepare("SELECT * FROM wallet_proof_demo_v2 WHERE order_ref=?").bind(order.order_ref).first();
    if(row.state==="verified")return walletProofForm("سبق ربط محفظة بهذا الطلب التجريبي.");
+   if(row.claimed_address!==claimed)return walletProofForm("توجد رسالة اختبار سابقة لمحفظة مختلفة. أعد المحاولة بعد انتهاء صلاحيتها.",409);
    return signatureForm(row);
   }
   if(action==="verify"){
@@ -426,10 +428,82 @@ async function handleWalletProofTest(request,env){
    if(!senderHex||await base58TronAddress(senderHex)!==row.claimed_address)return signatureForm(row,"التوقيع غير صالح أو لا يطابق عنوان المحفظة المحدد.");
    const update=await env.DB.prepare("UPDATE wallet_proof_demo_v2 SET state='verified',sender_hex=?,verified_at=? WHERE order_ref=? AND nonce=? AND state='pending' AND expires_at>=?").bind(senderHex,now,order.order_ref,row.nonce,now).run();
    if(Number(update.meta?.changes)!==1)return walletProofForm("سبق استخدام الرسالة أو انتهت صلاحيتها.",409);
-   return pilotPage('<h2>تم تسجيل عنوان المحفظة المستعاد من التوقيع</h2><p dir="ltr">'+esc(await base58TronAddress(senderHex))+'</p><p>هذا ربط تجريبي فقط، ولم يتم اختبار تحويل فعلي. لا ترسل أموالاً.</p>');
+   return pilotPage('<h2>تم تسجيل عنوان المحفظة المستعاد من التوقيع</h2><p dir="ltr">'+esc(await base58TronAddress(senderHex))+'</p><p>هذا ربط تجريبي فقط، ولم يتم اختبار تحويل فعلي. لا ترسل أموالاً.</p><p><a href="/owner-flow">متابعة حالة الطلب التجريبي</a></p>');
   }
   return walletProofForm("طلب غير صالح.",400);
  }catch{return walletProofForm("تعذر تنفيذ اختبار التوقيع. راجع سجل الخادم.",503)}
+}
+
+
+const walletPilotJS = String.raw`
+(()=>{ "use strict";
+const el=id=>document.getElementById(id);
+const status=t=>{if(el("wallet-status"))el("wallet-status").textContent=t};
+async function connect(){
+  let web;
+  if(window.tron && typeof window.tron.request==="function"){
+    await window.tron.request({method:"eth_requestAccounts"});
+    web=window.tron.tronWeb;
+  }else if(window.tronLink && typeof window.tronLink.request==="function"){
+    await window.tronLink.request({method:"tron_requestAccounts"});
+    web=window.tronLink.tronWeb||window.tronWeb;
+  }else{throw new Error("no-provider")}
+  if(!web||!/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(web.defaultAddress?.base58||""))throw new Error("no-account");
+  return web;
+}
+async function run(button,work){
+ button.disabled=true;
+ try{await work()}catch(e){status(e?.message==="no-provider"?"لم يتم العثور على محفظة TronLink متوافقة في هذا المتصفح. يمكنك إكمال الاختبار الآلي من الصفحة السابقة دون محفظة.":"لم يكتمل طلب المحفظة. تحقق من اتصالها ومن موافقتك ثم أعد المحاولة.")}finally{button.disabled=false}
+}
+const c=el("connect-wallet");
+if(c)c.addEventListener("click",()=>run(c,async()=>{const web=await connect();el("wallet-address").value=web.defaultAddress.base58;status("تم التعرف على العنوان العام. اضغط إنشاء رسالة التوقيع بعد إدخال رمز المالك.")}));
+const b=el("sign-wallet");
+if(b)b.addEventListener("click",()=>run(b,async()=>{
+ const web=await connect(),msg=el("wallet-message").value;
+ const line=msg.split("\n").find(x=>x.startsWith("Claimed sender: "));
+ if(!line||line.slice("Claimed sender: ".length)!==web.defaultAddress.base58){status("المحفظة المتصلة لا تطابق عنوان الطلب.");return}
+ if(!msg.includes("Purpose: TEST wallet ownership only. No transaction or spending authorization.")||typeof web.trx?.signMessageV2!=="function"){status("هذه المحفظة لا تدعم توقيع رسالة الاختبار.");return}
+ const sig=await web.trx.signMessageV2(msg);
+ if(typeof sig!=="string"||!/^0x[0-9a-fA-F]{130}$/.test(sig)){status("لم يرجع توقيع صالح.");return}
+ el("wallet-signature").value=sig;status("تم توقيع الرسالة فقط. أدخل رمز المالك ثم اضغط التحقق من التوقيع. لم يتم إرسال معاملة.");
+}));
+})();
+`;
+function ownerFlowForm(message="",status=200){
+ return pilotPage('<h2>مركز متابعة دورة الشراء</h2><p>يعرض حالة الطلب التجريبي الفعلية من قاعدة البيانات. لا توجد مبيعات حقيقية.</p><p>'+esc(message)+'</p><form method="post" action="/owner-flow">'+ownerField+'<button>عرض حالة الطلب</button></form>',status);
+}
+async function handleOwnerFlow(request,env){
+ const url=new URL(request.url);
+ if(url.hostname!==officialHost)return new Response("Use the official domain",{status:403});
+ if(request.method==="GET")return ownerFlowForm();
+ if(request.method!=="POST")return ownerFlowForm("طريقة غير مسموحة.",405);
+ const origin=request.headers.get("Origin"),site=request.headers.get("Sec-Fetch-Site");
+ if(site==="cross-site"||(origin!==url.origin&&!((origin===null||origin==="null")&&site==="same-origin")))return ownerFlowForm("افتح الصفحة مباشرة في Chrome.",403);
+ if(!env.DB||!env.MAIL_TEST_TOKEN||env.MAIL_TEST_TOKEN.length<24)return ownerFlowForm("إعدادات الاختبار غير مكتملة.",503);
+ const form=await smallForm(request),token=form?.get("token")||"";
+ if(token.length>200||!await tokenMatches(token,env.MAIL_TEST_TOKEN))return ownerFlowForm("رمز المالك غير صحيح.",403);
+ try{
+  const tables=await env.DB.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('checkout_pilot','wallet_proof_demo_v2','delivery_demo_settlements','delivery_demo_outbox','pdf_demo_outbox')").all();
+  const names=new Set((tables.results||[]).map(x=>x.name));
+  const read=async(table,sql,ref)=>names.has(table)?env.DB.prepare(sql).bind(ref).first():null;
+  const order=await read("checkout_pilot","SELECT order_ref,state,name,country,amount_microusd FROM checkout_pilot WHERE id=?",pilotId);
+  if(!order)return pilotPage('<h2>لا يوجد طلب تجريبي</h2><a href="/checkout-test">ابدأ التسجيل التجريبي</a>');
+  const ref=order.order_ref;
+  const [wallet,settlement,mail,pdf]=await Promise.all([
+    read("wallet_proof_demo_v2","SELECT state,claimed_address,expires_at FROM wallet_proof_demo_v2 WHERE order_ref=?",ref),
+    read("delivery_demo_settlements","SELECT order_ref FROM delivery_demo_settlements WHERE order_ref=?",ref),
+    read("delivery_demo_outbox","SELECT state FROM delivery_demo_outbox WHERE order_ref=?",ref),
+    read("pdf_demo_outbox","SELECT state FROM pdf_demo_outbox WHERE order_ref=?",ref)
+  ]);
+  const checks=[
+   ["الطلب التجريبي والتحقق من البريد",order.state==="verified","/checkout-test"],
+   ["ربط عنوان محفظة بتوقيع فعلي",wallet?.state==="verified","/wallet-proof-test"],
+   ["حفظ إيصال الدفع الاصطناعي",!!settlement,"/delivery-test"],
+   ["قبول إرسال نموذج الوثائق HTML",mail?.state==="accepted","/delivery-test"],
+   ["قبول إرسال ملفي PDF التجريبيين",pdf?.state==="accepted","/pdf-test"]
+  ];
+  return pilotPage('<h2>حالة دورة الشراء التجريبية</h2><p dir="auto">'+esc(order.name)+' — '+esc(order.country)+'</p><p dir="ltr" style="overflow-wrap:anywhere">'+esc(ref)+'</p><p>قيمة الطلب التجريبي: '+esc(order.amount_microusd/1000000)+' USDT</p><ul>'+checks.map(([label,ok,href])=>'<li>'+(ok?'✓ ':'○ ')+esc(label)+(ok?'':' — <a href="'+href+'">فتح الاختبار</a>')+'</li>').join("")+'</ul><p>الدفع الحقيقي: مغلق. لا يُحتسب أي إيراد من هذه التجربة.</p><p><a href="/wallet-proof-test">اختبار ربط محفظة منفصلة</a></p>');
+ }catch{return ownerFlowForm("تعذر قراءة حالة الطلب. راجع سجل الخادم.",503)}
 }
 
 // Initial service layer. Sales and data collection stay disabled.
@@ -445,6 +519,8 @@ export default {
     if (path === "/delivery-test") return handleDeliveryTest(request,env);
     if (path === "/pdf-test") return handlePDFTest(request,env);
     if (path === "/wallet-proof-test") return handleWalletProofTest(request,env);
+    if (path === "/owner-flow") return handleOwnerFlow(request,env);
+    if (path === "/wallet-pilot.js" && request.method==="GET" && new URL(request.url).hostname===officialHost) return new Response(walletPilotJS,{headers:{"Content-Type":"application/javascript; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     if (path === "/api/status" && ["GET", "HEAD"].includes(request.method)) {
       let databaseReady = false;
       try {
@@ -452,7 +528,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.17", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.18", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
