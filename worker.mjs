@@ -665,7 +665,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.20", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.21", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
