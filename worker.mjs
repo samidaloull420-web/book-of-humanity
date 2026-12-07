@@ -506,6 +506,60 @@ async function handleOwnerFlow(request,env){
  }catch{return ownerFlowForm("تعذر قراءة حالة الطلب. راجع سجل الخادم.",503)}
 }
 
+
+// Read-only receipt binding rehearsal using the persisted, genuinely signed wallet.
+// No customer order, payment, page or mail-outbox writes are allowed here.
+function receiptBindingForm(message="",status=200){
+ return pilotPage('<h2>اختبار ربط التحويل بالمحفظة والطلب</h2><p>يستخدم عنوان المحفظة الذي أثبتت ملكيته فعلياً. الاختبار لا يطلب دفعاً ولا يرسل معاملة ولا يحتسب إيرادات.</p><p>'+esc(message)+'</p><form method="post" action="/receipt-binding-test">'+ownerField+'<label>رقم معاملة عامة للفحص (اختياري، اتركه فارغاً للاختبار الآلي)<input name="txid" dir="ltr" maxlength="64" autocomplete="off"></label><button>فحص الربط الآمن</button></form>',status);
+}
+async function handleReceiptBindingTest(request,env){
+ const url=new URL(request.url);
+ if(url.hostname!==officialHost)return new Response("Use the official domain",{status:403});
+ if(request.method==="GET")return receiptBindingForm();
+ if(request.method!=="POST")return receiptBindingForm("طريقة غير مسموحة.",405);
+ const origin=request.headers.get("Origin"),site=request.headers.get("Sec-Fetch-Site");
+ if(site==="cross-site"||(origin!==url.origin&&!((origin===null||origin==="null")&&site==="same-origin")))return receiptBindingForm("افتح الصفحة مباشرة في المتصفح.",403);
+ if(!env.DB||!env.MAIL_TEST_TOKEN||env.MAIL_TEST_TOKEN.length<24)return receiptBindingForm("إعدادات الاختبار غير مكتملة.",503);
+ const form=await smallForm(request),token=form?.get("token")||"";
+ if(token.length>200||!await tokenMatches(token,env.MAIL_TEST_TOKEN))return receiptBindingForm("رمز المالك غير صحيح.",403);
+ try{
+  const row=await env.DB.prepare("SELECT p.order_ref,p.amount_microusd,w.sender_hex,w.claimed_address,w.verified_at FROM checkout_pilot p JOIN wallet_proof_demo_v2 w ON w.order_ref=p.order_ref WHERE p.id=? AND p.state='verified' AND w.state='verified'").bind(pilotId).first();
+  if(!row||row.amount_microusd!==10000000||!/^[0-9a-f]{40}$/.test(row.sender_hex||"")||await base58TronAddress(row.sender_hex)!==row.claimed_address||row.sender_hex===recipientHex||!Number.isSafeInteger(row.verified_at))return receiptBindingForm("لم يوجد ربط فعلي صالح لمحفظة منفصلة.",409);
+  // Fixed rehearsal window. It is not a payable invoice and never affects real orders.
+  const issuedAt=row.verified_at*1000,expiresAt=issuedAt+3600000;
+  const expected={txid:"a".repeat(64),sender:row.sender_hex,amount:row.amount_microusd,issuedAt,expiresAt};
+  const topic=a=>"0".repeat(24)+a;
+  const log={address:usdtContractHex,topics:[transferTopic,topic(expected.sender),topic(recipientHex)],data:BigInt(expected.amount).toString(16).padStart(64,"0")};
+  const good={id:expected.txid,blockNumber:1,blockTimeStamp:issuedAt+1000,receipt:{result:"SUCCESS"},log:[log]};
+  const another=expected.sender==="b".repeat(40)?"c".repeat(40):"b".repeat(40);
+  const changed=l=>({...good,log:[{...log,...l}]});
+  const checks=[
+    ["استرجاع المحفظة الموثقة فعلياً من قاعدة البيانات",true],
+    ["مطابقة عنوان استقبال المشروع",await base58TronAddress(recipientHex)==="TXbk4xLduGjzcDdqg5iyVkzxrxbbA7hMV1"],
+    ["قبول إيصال اصطناعي مطابق للمرسل الحقيقي الموثق",evaluateSolidReceipt(good,expected)==="matched"],
+    ["رفض إيصال من محفظة أخرى",evaluateSolidReceipt(changed({topics:[transferTopic,topic(another),topic(recipientHex)]}),expected)==="wrong-sender"],
+    ["رفض مبلغ مختلف",evaluateSolidReceipt(changed({data:(10000001n).toString(16).padStart(64,"0")}),expected)==="wrong-amount"],
+    ["رفض تحويل يسبق إثبات الملكية",evaluateSolidReceipt({...good,blockTimeStamp:issuedAt-1},expected)==="outside-window"],
+    ["رفض تحويل بعد انتهاء نافذة الاختبار",evaluateSolidReceipt({...good,blockTimeStamp:expiresAt+1},expected)==="outside-window"]
+  ];
+  let txid=(form.get("txid")||"").trim().toLowerCase();
+  if(txid&&!hex64(txid))return receiptBindingForm("رقم المعاملة يجب أن يتكون من 64 رمزاً سداسياً.",400);
+  // Existing public receipt from the successful prior connectivity rehearsal; not a project payment.
+  if(!txid)txid="6d26d4bd1d014c1df3d42f952cfb805d79591f5eada0fb1fb6af59c1c8d54055";
+  let live,liveMessage;
+  try{
+    const info=await fetchSolidReceipt(txid,env);
+    const known=info?.id?.toLowerCase()===txid&&Number.isSafeInteger(info.blockNumber)&&info.blockNumber>0;
+    live=evaluateSolidReceipt(info,{...expected,txid});
+    liveMessage=known?"تمت قراءة إيصال حقيقي مؤكد. نتيجة المطابقة: "+live:"لم يرجع إيصال مؤكد مطابق لرقم المعاملة. نتيجة الفحص: "+live;
+    checks.push(["قراءة إيصال حقيقي مؤكد من الشبكة",known]);
+    if((form.get("txid")||"").trim()==="")checks.push(["رفض المعاملة العامة السابقة غير المرتبطة بالطلب",known&&live!=="matched"]);
+  }catch{liveMessage="تعذر الاتصال بمزود الشبكة. لم يكتمل اختبار القراءة الحية.";checks.push(["قراءة إيصال حقيقي مؤكد من الشبكة",false])}
+  const count=checks.filter(x=>x[1]).length;
+  return pilotPage('<h2>نتيجة ربط المحفظة بالتحويل: '+count+' / '+checks.length+'</h2><p>الطلب: <span dir="ltr" style="overflow-wrap:anywhere">'+esc(row.order_ref)+'</span></p><p>محفظة المرسل الموثقة: <span dir="ltr" style="overflow-wrap:anywhere">'+esc(row.claimed_address)+'</span></p><ul>'+checks.map(([label,ok])=>'<li>'+(ok?'✓ ':'✗ ')+esc(label)+'</li>').join("")+'</ul><p>'+esc(liveMessage)+'</p><p>لم يتم تسجيل دفعة أو إصدار وثيقة جديدة. الإيصال المطابق أعلاه اصطناعي؛ لا يوجد إثبات دفع فعلي. نافذة الفحص التجريبية ليست فاتورة قابلة للدفع.</p>',count===checks.length?200:502);
+ }catch{return receiptBindingForm("تعذر إكمال اختبار الربط. راجع سجل الخادم.",503)}
+}
+
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async fetch(request, env) {
@@ -520,6 +574,7 @@ export default {
     if (path === "/pdf-test") return handlePDFTest(request,env);
     if (path === "/wallet-proof-test") return handleWalletProofTest(request,env);
     if (path === "/owner-flow") return handleOwnerFlow(request,env);
+    if (path === "/receipt-binding-test") return handleReceiptBindingTest(request,env);
     if (path === "/wallet-pilot.js" && request.method==="GET" && new URL(request.url).hostname===officialHost) return new Response(walletPilotJS,{headers:{"Content-Type":"application/javascript; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     if (path === "/api/status" && ["GET", "HEAD"].includes(request.method)) {
       let databaseReady = false;
@@ -528,7 +583,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.18", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.19", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
