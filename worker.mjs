@@ -1,12 +1,3 @@
-// Owner-only, fixed-recipient mail smoke test. Remove after verification.
-function mailTestReply(message, status = 200, form = false) {
-  const content = form
-    ? '<form method="post" action="/api/official-mail-test"><label>رمز الاختبار الخاص <input type="password" name="token" minlength="24" maxlength="200" required autocomplete="off"></label><p><button type="submit">إرسال رسالة الاختبار</button></p></form>'
-    : '<p>' + message + '</p>';
-  return new Response('<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>اختبار البريد</title><body><h2>اختبار البريد الرسمي — كتاب البشرية</h2>' + content + '</body></html>', {
-    status, headers: {"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY","Referrer-Policy":"same-origin","Content-Security-Policy":"default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"}
-  });
-}
 async function tokenMatches(input, expected) {
   const encoder = new TextEncoder();
   const [a,b] = await Promise.all([input,expected].map(v=>crypto.subtle.digest("SHA-256",encoder.encode(v))));
@@ -15,45 +6,72 @@ async function tokenMatches(input, expected) {
   for (let i=0;i<x.length;i++) difference |= x[i]^y[i];
   return difference === 0;
 }
-async function handleMailTest(request, env) {
-  if (request.method === "GET") return mailTestReply("",200,true);
-  if (request.method !== "POST") return mailTestReply("Method not allowed",405);
-  const origin = request.headers.get("Origin");
-  const site = request.headers.get("Sec-Fetch-Site");
-  // Some in-app browsers omit or redact Origin for same-origin form posts.
-  // Only accept that fallback with a same-origin fetch metadata signal.
-  if (site === "cross-site" || (origin !== new URL(request.url).origin && !((origin === null || origin === "null") && site === "same-origin"))) return mailTestReply("طلب غير مسموح. افتح صفحة الاختبار مباشرة في Chrome ثم أعد المحاولة.",403);
-  if (!request.headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded")) return mailTestReply("طلب غير صالح",400);
-  if (!env.MAIL_TEST_TOKEN || env.MAIL_TEST_TOKEN.length < 24 || !env.MAIL_TEST_TO || !env.RESEND_API_KEY) return mailTestReply("إعدادات الاختبار غير مكتملة",503);
-  if (Number(request.headers.get("Content-Length") || 0) > 1024) return mailTestReply("طلب غير صالح",413);
-  const reader = request.body?.getReader();
-  if (!reader) return mailTestReply("طلب غير صالح",400);
-  let size=0, chunks=[];
-  while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>1024){await reader.cancel();return mailTestReply("طلب غير صالح",413)}chunks.push(value);}
-  const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length}
-  const token=new URLSearchParams(new TextDecoder().decode(bytes)).get("token") || "";
-  if(token.length > 200 || !await tokenMatches(token,env.MAIL_TEST_TOKEN)) return mailTestReply("رمز الاختبار غير صحيح",403);
-  try {
-    await env.DB.prepare("CREATE TABLE IF NOT EXISTS service_checks (id TEXT PRIMARY KEY, state TEXT NOT NULL)").run();
-    const claim=await env.DB.prepare("INSERT OR IGNORE INTO service_checks (id,state) VALUES ('official-mail-smoke-v1','attempted')").run();
-    if (Number(claim.meta?.changes)!==1) return mailTestReply("تم طلب الاختبار سابقاً؛ راجع لوحة Resend وسجل البريد.");
-    const response=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":"humanity-owner-official-mail-smoke-v1"},body:JSON.stringify({from:"The Book of Humanity <support@onehumanitybook.com>",to:[env.MAIL_TEST_TO],subject:"The Book of Humanity - Official domain email test",text:"This message tests sending from our verified official domain, onehumanitybook.com. No order or payment has been created."})});
-    await env.DB.prepare("UPDATE service_checks SET state=? WHERE id='official-mail-smoke-v1'").bind(response.ok?"accepted":"provider_error").run();
-    return response.ok?mailTestReply("قبلت Resend طلب الإرسال. افحص بريدك."):mailTestReply("رفضت Resend طلب الإرسال. راجع سجل Resend.",502);
-  } catch { return mailTestReply("تعذر تنفيذ الاختبار. راجع الإعدادات وسجل Resend قبل إعادة المحاولة.",503); }
+
+const officialHost = "onehumanitybook.com";
+const pilotId = "owner-join-v1";
+const sender = "The Book of Humanity <support@onehumanitybook.com>";
+const esc = value => String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function pilotPage(body,status=200){
+  return new Response('<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>كتاب البشرية | التسجيل التجريبي</title><style>*{box-sizing:border-box}body{margin:0;background:#10151e;color:#f8f1e0;font:16px/1.7 system-ui,sans-serif}main{max-width:630px;margin:24px auto;padding:24px}h1,h2{color:#e5ca91}label{display:block;margin:12px 0}input:not([type=checkbox]),textarea{display:block;width:100%;padding:12px;border:1px solid #596474;background:#1c2533;color:white;border-radius:8px;font:inherit}button{width:100%;padding:14px;border:0;border-radius:8px;background:#e5ca91;color:#10151e;font:700 16px system-ui;cursor:pointer}small{color:#c4cedb}article{padding:22px;border:1px solid #b99a60;border-radius:10px;white-space:pre-wrap;overflow-wrap:anywhere}a{color:#e5ca91}</style><body><main><small dir="ltr">THE BOOK OF HUMANITY · FOUNDING EDITION 2026–2027</small><h1>التسجيل التجريبي الخاص</h1><p>اختبار للمالك فقط. لا شراء ولا نشر ولا مدفوعات. استخدم بياناتاً تجريبية، لا بيانات عملاء.</p>'+body+'</main></body></html>',{status,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY","Referrer-Policy":"same-origin","X-Robots-Tag":"noindex, nofollow","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"}});
 }
-
-
+const ownerField='<label>رمز الاختبار الخاص بالمالك<input type="password" name="token" minlength="24" maxlength="200" autocomplete="off" required></label>';
+function startForm(message=""){
+  return pilotPage((message?'<p>'+esc(message)+'</p>':'')+'<form method="post" action="/join-test"><input type="hidden" name="action" value="start">'+ownerField+'<label>الاسم الذي سيظهر في الكتاب<input name="name" maxlength="100" required></label><label>البريد الإلكتروني الخاص بالمشروع<input type="email" name="email" maxlength="254" dir="ltr" required></label><label>الدولة<input name="country" maxlength="80" required></label><label>رسالتك إلى البشرية<textarea name="message" rows="5" maxlength="1000" required></textarea></label><label><input type="checkbox" name="publication" value="yes" required> أوافق على استخدام هذه البيانات التجريبية لمحاكاة النشر.</label><label><input type="checkbox" name="testTerms" value="yes" required> أفهم أن هذه تجربة فقط وليست عملية شراء أو موافقة على شروط البيع النهائية.</label><button>إرسال رمز التحقق</button></form><p><a href="/join-test?step=verify">لدي رمز تحقق بالفعل</a></p>');
+}
+function verifyForm(message="",status=200){
+  return pilotPage('<p>'+esc(message)+'</p><form method="post" action="/join-test"><input type="hidden" name="action" value="verify">'+ownerField+'<label>رمز التحقق الموجود في البريد<input name="code" maxlength="32" minlength="32" dir="ltr" autocomplete="one-time-code" required></label><button>تأكيد البريد ومعاينة الصفحة</button></form><p><a href="/join-test">العودة إلى التسجيل</a></p>',status);
+}
+async function smallForm(request){
+  if(!request.headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded"))return null;
+  if(Number(request.headers.get("Content-Length")||0)>16384)return null;
+  const reader=request.body?.getReader();if(!reader)return null;
+  let count=0, parts=[];
+  while(true){const {done,value}=await reader.read();if(done)break;count+=value.byteLength;if(count>16384){await reader.cancel();return null}parts.push(value)}
+  const bytes=new Uint8Array(count);let pos=0;for(const p of parts){bytes.set(p,pos);pos+=p.length}
+  return new URLSearchParams(new TextDecoder().decode(bytes));
+}
+async function hashCode(s){const buf=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s));return Array.from(new Uint8Array(buf),x=>x.toString(16).padStart(2,"0")).join("")}
+async function joinPilot(request,env){
+  if(new URL(request.url).hostname!==officialHost)return new Response("Use the official domain",{status:403});
+  if(request.method==="GET")return new URL(request.url).searchParams.get("step")==="verify"?verifyForm("أدخل الرمز من بريد المشروع."):startForm();
+  if(request.method!=="POST")return pilotPage("طريقة غير مسموحة.",405);
+  const origin=request.headers.get("Origin"),site=request.headers.get("Sec-Fetch-Site");
+  if(site==="cross-site"||(origin!==new URL(request.url).origin&&!((origin===null||origin==="null")&&site==="same-origin")))return pilotPage("افتح الصفحة مباشرة في Chrome.",403);
+  if(!env.DB||!env.RESEND_API_KEY||!env.MAIL_TEST_TO||!env.MAIL_TEST_TOKEN||env.MAIL_TEST_TOKEN.length<24)return pilotPage("إعدادات الاختبار غير مكتملة.",503);
+  const form=await smallForm(request);const token=form?.get("token")||"";
+  if(token.length>200||!await tokenMatches(token,env.MAIL_TEST_TOKEN))return pilotPage("رمز المالك غير صحيح. <a href=\"/join-test\">العودة</a>",403);
+  const now=Math.floor(Date.now()/1000),action=form.get("action");
+  try{
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS join_pilot (id TEXT PRIMARY KEY,name TEXT NOT NULL,email TEXT NOT NULL,country TEXT NOT NULL,message TEXT NOT NULL,code_hash TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('sending','sent','failed','verified')),expires_at INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,consent_at INTEGER NOT NULL,verified_at INTEGER)").run();
+    if(action==="start"){
+      const name=(form.get("name")||"").trim(),email=(form.get("email")||"").trim().toLowerCase(),country=(form.get("country")||"").trim(),message=(form.get("message")||"").trim();
+      if(!name||name.length>100||!country||country.length>80||!message||message.length>1000||email!==env.MAIL_TEST_TO.trim().toLowerCase()||form.get("publication")!=="yes"||form.get("testTerms")!=="yes")return startForm("تحقق من الحقول؛ يجب استخدام بريد المشروع فقط والموافقة على التجربة.");
+      const code=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,"0")).join(""),digest=await hashCode(code);
+      const claim=await env.DB.prepare("INSERT INTO join_pilot(id,name,email,country,message,code_hash,state,expires_at,created_at,consent_at) VALUES(?,?,?,?,?,?,'sending',?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,email=excluded.email,country=excluded.country,message=excluded.message,code_hash=excluded.code_hash,state='sending',expires_at=excluded.expires_at,created_at=excluded.created_at,consent_at=excluded.consent_at,attempts=0,verified_at=NULL WHERE join_pilot.expires_at < ? AND join_pilot.state!='verified'").bind(pilotId,name,email,country,message,digest,now+900,now,now,now).run();
+      if(Number(claim.meta?.changes)!==1)return verifyForm("هناك اختبار سابق. استخدم رمز البريد إن كان صالحاً. الاختبار المكتمل لا يحتاج إلى إعادة.");
+      let response;
+      try{response=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":"humanity-join-pilot-"+digest},body:JSON.stringify({from:sender,to:[env.MAIL_TEST_TO],subject:"The Book of Humanity - Participant verification test",text:"Your private participant test code: "+code+"\nValid for 15 minutes. No purchase or public page has been created."})})}catch{await env.DB.prepare("UPDATE join_pilot SET state='failed' WHERE id=? AND code_hash=?").bind(pilotId,digest).run();return pilotPage("تعذر الاتصال بخدمة البريد. راجع سجل Resend.",502)}
+      await env.DB.prepare("UPDATE join_pilot SET state=? WHERE id=? AND code_hash=?").bind(response.ok?"sent":"failed",pilotId,digest).run();
+      return response.ok?verifyForm("قبلت Resend طلب الإرسال. أدخل رمز التحقق الموجود في بريدك."):pilotPage("رفضت خدمة البريد الإرسال. راجع سجل Resend.",502);
+    }
+    if(action==="verify"){
+      const code=(form.get("code")||"").trim().toLowerCase();if(!/^[0-9a-f]{32}$/.test(code))return verifyForm("أدخل الرمز كاملاً.",400);
+      const digest=await hashCode(code);
+      const result=await env.DB.prepare("UPDATE join_pilot SET state='verified',verified_at=?,code_hash='' WHERE id=? AND state='sent' AND expires_at>=? AND attempts<5 AND code_hash=?").bind(now,pilotId,now,digest).run();
+      if(Number(result.meta?.changes)!==1){await env.DB.prepare("UPDATE join_pilot SET attempts=attempts+1 WHERE id=? AND state='sent' AND expires_at>=? AND attempts<5 AND code_hash<>?").bind(pilotId,now,digest).run();return verifyForm("الرمز غير صحيح أو منتهي الصلاحية أو سبق استخدامه.",400)}
+      const row=await env.DB.prepare("SELECT name,country,message FROM join_pilot WHERE id=? AND state='verified'").bind(pilotId).first();
+      if(!row)return pilotPage("حُفظ التحقق، لكن تعذرت المعاينة.",503);
+      return pilotPage('<h2>نجح تسجيل المشارك والتحقق من بريده</h2><p>تم حفظ البيانات في جدول اختبار معزول. لم ينشأ طلب أو دفع حقيقي.</p><article><small>معاينة تجريبية — غير صالحة للنشر</small><h2 dir="auto">'+esc(row.name)+'</h2><p dir="auto">'+esc(row.country)+'</p><p dir="auto">'+esc(row.message)+'</p><small>THE BOOK OF HUMANITY · PREVIEW</small></article>');
+    }
+    return pilotPage("طلب غير صالح.",400);
+  }catch{return pilotPage("تعذر تنفيذ اختبار التسجيل. راجع سجل الخادم.",503)}
+}
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
-    if (path === "/api/mail-test") return mailTestReply("اكتمل اختبار البريد السابق.",410);
-    if (path === "/api/registration-test") return mailTestReply("اكتمل اختبار التسجيل السابق.",410);
-    if (path === "/api/official-mail-test") {
-      if (new URL(request.url).hostname !== "onehumanitybook.com") return new Response("Use the official domain", {status:403});
-      return handleMailTest(request, env);
-    }
+    if (["/api/mail-test","/api/registration-test","/api/official-mail-test"].includes(path)) return new Response("Completed test retired",{status:410});
+    if (path === "/join-test") return joinPilot(request, env);
     if (path === "/api/status" && ["GET", "HEAD"].includes(request.method)) {
       let databaseReady = false;
       try {
@@ -61,7 +79,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.8", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.9", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
