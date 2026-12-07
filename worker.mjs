@@ -682,7 +682,7 @@ async function registrationDraft(db,sessionHash){
  return db.prepare("SELECT id,name,country,message,amount_microusd FROM registration_demo_drafts WHERE session_hash=?").bind(sessionHash).first();
 }
 function registrationDone(row){
- return pilotPage('<h2>نجح تسجيل المشتري والتحقق من بريده</h2><p>تم إنشاء مسودة طلب مستقلة لهذه الجلسة.</p><p>رقم الطلب: <span dir="ltr" style="overflow-wrap:anywhere">'+esc(row.id)+'</span></p><p>قيمة الطلب التجريبية: '+esc(row.amount_microusd/1000000)+' USDT</p><article><h2 dir="auto">'+esc(row.name)+'</h2><p dir="auto">'+esc(row.country)+'</p><p dir="auto">'+esc(row.message)+'</p><small>THE BOOK OF HUMANITY · PREVIEW</small></article><p>لا دفع أو نشر أو إيرادات. لم تُكتب هذه المسودة في جدول المبيعات الحقيقي.</p>');
+ return pilotPage('<h2>نجح تسجيل المشتري والتحقق من بريده</h2><p>تم إنشاء مسودة طلب مستقلة لهذه الجلسة.</p><p>رقم الطلب: <span dir="ltr" style="overflow-wrap:anywhere">'+esc(row.id)+'</span></p><p>قيمة الطلب التجريبية: '+esc(row.amount_microusd/1000000)+' USDT</p><article><h2 dir="auto">'+esc(row.name)+'</h2><p dir="auto">'+esc(row.country)+'</p><p dir="auto">'+esc(row.message)+'</p><small>THE BOOK OF HUMANITY · PREVIEW</small></article><p>لا دفع أو نشر أو إيرادات. لم تُكتب هذه المسودة في جدول المبيعات الحقيقي.</p><p><a href="/draft-wallet-pilot?draft='+encodeURIComponent(row.id)+'">متابعة ربط المحفظة لهذا الطلب</a></p>');
 }
 async function handleRegistrationPilot(request,env){
  const url=new URL(request.url);
@@ -734,6 +734,68 @@ async function handleRegistrationPilot(request,env){
  }catch{return action==="start"?registerStartPage("تعذر بدء التسجيل. راجع سجل الخادم.",503):registerVerifyPage("تعذر تأكيد التسجيل. راجع سجل الخادم.",503)}
 }
 
+
+// Integrated, owner-gated registration-to-wallet-to-invoice pilot.
+// Never accepts funds, never writes to production sales tables.
+const draftWalletRoute="/draft-wallet-pilot";
+const uuidFormat=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function draftWalletStart(id="",message="",status=200){
+ return pilotPage('<h2>متابعة طلب المشتري الجديد</h2><p>تجربة خاصة بالمالك. لا ترسل أموالاً. يمكنك فتح هذا الرابط في متصفح TronLink على الهاتف الآخر.</p><p>'+esc(message)+'</p><form method="post" action="'+draftWalletRoute+'"><input type="hidden" name="action" value="challenge">'+ownerField+'<label>رقم مسودة الطلب<input name="draft" value="'+esc(uuidFormat.test(id)?id:"")+'" dir="ltr" maxlength="36" required></label><p><button type="button" id="connect-wallet">ربط محفظة TronLink</button></p><p id="wallet-status" role="status"></p><label>عنوان محفظة الاختبار<input name="walletAddress" id="wallet-address" dir="ltr" maxlength="34" required></label><button>إنشاء رسالة إثبات الملكية لهذا الطلب</button></form><script src="/wallet-pilot.js" defer></script>',status);
+}
+function draftWalletSign(row,message="",status=200){
+ return pilotPage('<h2>إثبات ملكية المحفظة للطلب الجديد</h2><p>وقّع رسالة نصية فقط. لا توقّع معاملة أو إذن إنفاق.</p><textarea id="wallet-message" readonly rows="10" dir="ltr">'+esc(row.message)+'</textarea><p>'+esc(message)+'</p><form method="post" action="'+draftWalletRoute+'"><input type="hidden" name="action" value="verify"><input type="hidden" name="draft" value="'+esc(row.draft_id)+'"><input type="hidden" name="nonce" value="'+esc(row.nonce)+'">'+ownerField+'<button type="button" id="sign-wallet">توقيع رسالة إثبات الملكية بالمحفظة</button><p id="wallet-status" role="status"></p><label>التوقيع العام الناتج<textarea id="wallet-signature" name="signature" dir="ltr" rows="3" maxlength="132" required></textarea></label><button>تأكيد التوقيع وإنشاء الفاتورة التجريبية</button></form><script src="/wallet-pilot.js" defer></script>',status);
+}
+async function draftWalletSchema(db){
+ await db.batch([
+ db.prepare("CREATE TABLE IF NOT EXISTS registration_demo_wallets (draft_id TEXT PRIMARY KEY REFERENCES registration_demo_drafts(id),claimed_address TEXT NOT NULL,nonce TEXT NOT NULL UNIQUE,message TEXT NOT NULL,expires_at INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('pending','verified')),sender_hex TEXT,verified_at INTEGER)"),
+ db.prepare("CREATE TABLE IF NOT EXISTS registration_demo_invoices (id TEXT PRIMARY KEY,draft_id TEXT NOT NULL UNIQUE REFERENCES registration_demo_drafts(id),sender_hex TEXT NOT NULL,amount INTEGER NOT NULL CHECK(amount=10000000),issued_at INTEGER NOT NULL,expires_at INTEGER NOT NULL CHECK(expires_at>issued_at),mode TEXT NOT NULL CHECK(mode='test'),status TEXT NOT NULL CHECK(status='not_payable'))")
+ ]);
+}
+function draftInvoiceDone(draft,invoice){
+ return pilotPage('<h2>تم ربط المحفظة وإصدار فاتورة تجريبية مستقلة</h2><article><small>NOT PAYABLE · TEST ONLY</small><p>رقم الطلب: <span dir="ltr">'+esc(draft.id)+'</span></p><p>رقم الفاتورة: <span dir="ltr">'+esc(invoice.id)+'</span></p><p>اسم المشارك: <span dir="auto">'+esc(draft.name)+'</span></p><p>القيمة التجريبية: '+esc(invoice.amount/1000000)+' USDT</p><p>الحالة: غير قابلة للدفع</p></article><p>تم توثيق المحفظة لهذا الطلب نفسه. لا يوجد عنوان دفع أو QR في هذه الفاتورة. لا ترسل أي أموال. لم يتم إنشاء أي مبيعات أو وثائق نهائية.</p>');
+}
+async function handleDraftWallet(request,env){
+ const url=new URL(request.url);
+ if(url.hostname!==officialHost)return new Response("Use the official domain",{status:403});
+ if(request.method==="GET")return draftWalletStart(url.searchParams.get("draft")||"");
+ if(request.method!=="POST")return draftWalletStart("","طريقة غير مسموحة.",405);
+ const origin=request.headers.get("Origin"),site=request.headers.get("Sec-Fetch-Site");
+ if(site==="cross-site"||(origin!==url.origin&&!((origin===null||origin==="null")&&site==="same-origin")))return draftWalletStart("","افتح الصفحة مباشرة في المتصفح.",403);
+ if(!env.DB||!env.MAIL_TEST_TOKEN||!env.MAIL_TEST_TO||env.MAIL_TEST_TOKEN.length<24)return draftWalletStart("","إعدادات الاختبار غير مكتملة.",503);
+ const form=await smallForm(request),token=form?.get("token")||"";
+ if(token.length>200||!await tokenMatches(token,env.MAIL_TEST_TOKEN))return draftWalletStart("","رمز المالك غير صحيح.",403);
+ const id=(form.get("draft")||"").trim().toLowerCase(),action=form.get("action"),db=env.DB,now=Math.floor(Date.now()/1000);
+ if(!uuidFormat.test(id)||!["challenge","verify"].includes(action))return draftWalletStart(id,"الطلب غير صالح.",400);
+ try{
+  const draft=await db.prepare("SELECT id,name,email,amount_microusd FROM registration_demo_drafts WHERE id=? AND status='verified_test_draft'").bind(id).first();
+  if(!draft||draft.email!==env.MAIL_TEST_TO.trim().toLowerCase()||draft.amount_microusd!==10000000)return draftWalletStart(id,"لم توجد مسودة اختبار موثقة ومطابقة.",404);
+  await draftWalletSchema(db);
+  const existing=await db.prepare("SELECT * FROM registration_demo_invoices WHERE draft_id=?").bind(id).first();
+  if(existing)return draftInvoiceDone(draft,existing);
+  if(action==="challenge"){
+   const address=(form.get("walletAddress")||"").trim();
+   if(!await validClaimedTronAddress(address)||address===await base58TronAddress(recipientHex))return draftWalletStart(id,"استخدم عنوان محفظة اختبار منفصلة وصحيحة.",400);
+   const nonce=crypto.randomUUID(),expires=now+600,message=walletChallengeMessage(id,nonce,expires,address);
+   await db.prepare("INSERT INTO registration_demo_wallets(draft_id,claimed_address,nonce,message,expires_at,state) VALUES(?,?,?,?,?,'pending') ON CONFLICT(draft_id) DO UPDATE SET claimed_address=excluded.claimed_address,nonce=excluded.nonce,message=excluded.message,expires_at=excluded.expires_at WHERE registration_demo_wallets.state='pending'").bind(id,address,nonce,message,expires).run();
+   const row=await db.prepare("SELECT * FROM registration_demo_wallets WHERE draft_id=?").bind(id).first();
+   if(row?.state!=="pending"||row.nonce!==nonce)return draftWalletStart(id,"تغيرت حالة الطلب. أعد فتح الصفحة.",409);
+   return draftWalletSign(row);
+  }
+  const row=await db.prepare("SELECT * FROM registration_demo_wallets WHERE draft_id=?").bind(id).first();
+  if(!row||row.state!=="pending"||row.expires_at<now||row.nonce!==form.get("nonce"))return draftWalletStart(id,"انتهت صلاحية الرسالة أو تغيرت. أنشئ رسالة جديدة.",409);
+  const actual=recoverTronSender(row.message,(form.get("signature")||"").trim());
+  if(!actual||actual===recipientHex||await base58TronAddress(actual)!==row.claimed_address)return draftWalletSign(row,"التوقيع غير صالح أو لا يطابق المحفظة.",403);
+  const invoiceId=crypto.randomUUID(),issued=Date.now();
+  await db.batch([
+   db.prepare("UPDATE registration_demo_wallets SET state='verified',sender_hex=?,verified_at=? WHERE draft_id=? AND state='pending' AND nonce=? AND expires_at>=?").bind(actual,now,id,row.nonce,now),
+   db.prepare("INSERT OR IGNORE INTO registration_demo_invoices(id,draft_id,sender_hex,amount,issued_at,expires_at,mode,status) SELECT ?,w.draft_id,w.sender_hex,d.amount_microusd,?,?,'test','not_payable' FROM registration_demo_wallets w JOIN registration_demo_drafts d ON d.id=w.draft_id WHERE w.draft_id=? AND w.state='verified' AND w.nonce=? AND w.sender_hex=? AND d.status='verified_test_draft'").bind(invoiceId,issued,issued+3600000,id,row.nonce,actual)
+  ]);
+  const invoice=await db.prepare("SELECT * FROM registration_demo_invoices WHERE draft_id=?").bind(id).first();
+  if(!invoice||invoice.sender_hex!==actual)return draftWalletStart(id,"لم يكتمل إنشاء الفاتورة. أعد فتح الصفحة.",409);
+  return draftInvoiceDone(draft,invoice);
+ }catch{return draftWalletStart(id,"تعذر إكمال ربط الطلب. راجع سجل الخادم.",503)}
+}
+
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async fetch(request, env) {
@@ -751,6 +813,7 @@ export default {
     if (path === "/receipt-binding-test") return handleReceiptBindingTest(request,env);
     if (path === "/commerce-test") return handleCommerceDemo(request,env);
     if (path === "/register-pilot") return handleRegistrationPilot(request,env);
+    if (path === "/draft-wallet-pilot") return handleDraftWallet(request,env);
     if (path === "/register") return new Response("Registration is not open. No payments are accepted.",{status:503,headers:{"Cache-Control":"no-store","Content-Type":"text/plain; charset=utf-8"}});
     if (path === "/wallet-pilot.js" && request.method==="GET" && new URL(request.url).hostname===officialHost) return new Response(walletPilotJS,{headers:{"Content-Type":"application/javascript; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     if (path === "/api/status" && ["GET", "HEAD"].includes(request.method)) {
@@ -760,7 +823,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.22", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.23", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
