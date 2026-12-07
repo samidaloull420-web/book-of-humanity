@@ -68,7 +68,7 @@ async function joinPilot(request,env){
 }
 
 // Public site key only. Secret remains in the production Worker environment.
-const turnstileSiteKey = "0x4AAAAAAGkDbNmCG14DyRqm";
+const turnstileSiteKey = "0x4AAAAAAGkDbNmCGl4DyRqm";
 async function verifyTurnstile(request,env,token,action){
   if(!env.TURNSTILE_SECRET_KEY)return {ok:false,reason:"configuration"};
   if(typeof token!=="string"||!token||token.length>2048)return {ok:false,reason:"challenge"};
@@ -117,7 +117,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.10", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.11", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
