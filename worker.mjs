@@ -1081,6 +1081,42 @@ async function handleFeeAssessment(request,env){
  }catch{return feeAssessmentForm("تعذرت قراءة تعرفة الشبكة الحالية. لا نستخدم أرقاماً بديلة غير مؤكدة.",503)}
 }
 
+
+// Candidate provider preflight. GET-only external API calls; no live invoice, custody,
+// payout, callback or fulfillment is enabled. Merchant eligibility must be confirmed separately.
+function gatewayCheckForm(message="",status=200){
+ return pilotPage('<h2>فحص بوابة NOWPayments</h2><p>قراءة حالة الخدمة والحد الأدنى للدفع فقط. لا ينشئ هذا الفحص فاتورة أو تحويلًا أو حسابًا لدى المزود.</p><p>'+esc(message)+'</p><form method="post" action="/gateway-check">'+ownerField+'<button>فحص الاتصال ومتطلبات الدفع</button></form>',status);
+}
+async function handleGatewayCheck(request,env){
+ const url=new URL(request.url);
+ if(url.hostname!==officialHost)return new Response("Use the official domain",{status:403});
+ if(request.method==="GET")return gatewayCheckForm();
+ if(request.method!=="POST")return gatewayCheckForm("طريقة غير مسموحة.",405);
+ const origin=request.headers.get("Origin"),site=request.headers.get("Sec-Fetch-Site");
+ if(site==="cross-site"||(origin!==url.origin&&!((origin===null||origin==="null")&&site==="same-origin")))return gatewayCheckForm("افتح الصفحة مباشرة في المتصفح.",403);
+ if(!env.MAIL_TEST_TOKEN||env.MAIL_TEST_TOKEN.length<24)return gatewayCheckForm("إعدادات الاختبار غير مكتملة.",503);
+ const form=await smallForm(request),token=form?.get("token")||"";
+ if(token.length>200||!await tokenMatches(token,env.MAIL_TEST_TOKEN))return gatewayCheckForm("رمز المالك غير صحيح.",403);
+ const headers={Accept:"application/json"};
+ let online=false,min=null,minError=false;
+ try{
+  const res=await fetch("https://api.nowpayments.io/v1/status",{method:"GET",headers,redirect:"error",signal:AbortSignal.timeout(10000)});
+  if(res.ok){const data=await res.json();online=String(data.message||"").toUpperCase()==="OK"}
+ }catch{}
+ if(env.NOWPAYMENTS_API_KEY){
+  try{
+   const query=new URLSearchParams({currency_from:"usdttrc20",currency_to:"usdttrc20",is_fixed_rate:"false",is_fee_paid_by_user:"false"});
+   const res=await fetch("https://api.nowpayments.io/v1/min-amount?"+query,{method:"GET",headers:{...headers,"x-api-key":env.NOWPAYMENTS_API_KEY},redirect:"error",signal:AbortSignal.timeout(10000)});
+   if(res.ok){
+    const data=await res.json(),raw=String(data.min_amount??"");
+    if(/^\d{1,10}(\.\d{1,12})?$/.test(raw)&&Number(raw)>0)min=Number(raw);
+   }
+   if(min===null)minError=true;
+  }catch{minError=true}
+ }
+ return pilotPage('<h2>نتيجة فحص بوابة الدفع</h2><ul><li>حالة الاتصال: '+(online?'نجحت قراءة حالة الخدمة':'لم يتأكد الاتصال')+'</li><li>مفتاح API: '+(env.NOWPAYMENTS_API_KEY?'موجود بالخادم':'غير مضاف بعد')+'</li><li>الحد الأدنى لنفس العملة والشبكة: '+(min!==null?esc(min)+' USDT':minError?'تعذرت قراءة الحد الأدنى':'غير متاح قبل ربط المفتاح')+'</li><li>ملاءمة سعر 10 USDT وفق قراءة الحد الأدنى وحدها: '+(min===null?'غير مؤكدة':min<=10?'ممكن مبدئيًا؛ يلزم عرض فاتورة فعلي من المزود':'غير مناسب حاليًا')+'</li></ul><p>قبول التاجر من الضفة الغربية، أهلية Custody، العرض الترويجي، تكلفة السحب، ومتطلبات الامتثال غير مؤكدة. هذا الفحص لا يوافق على أي شروط، ولا يفعّل المبيعات أو يستقبل أموالًا.</p>');
+}
+
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async fetch(request, env) {
@@ -1103,6 +1139,7 @@ export default {
     if (path === "/dedicated-pay-test") return handleDedicatedDemo(request,env);
     if (path === "/address-source-test") return handleAddressDemo(request,env);
     if (path === "/sweep-cost") return handleFeeAssessment(request,env);
+    if (path === "/gateway-check") return handleGatewayCheck(request,env);
     if (path === "/register") return new Response("Registration is not open. No payments are accepted.",{status:503,headers:{"Cache-Control":"no-store","Content-Type":"text/plain; charset=utf-8"}});
     if (path === "/wallet-pilot.js" && request.method==="GET" && new URL(request.url).hostname===officialHost) return new Response(walletPilotJS,{headers:{"Content-Type":"application/javascript; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     if (path === "/api/status" && ["GET", "HEAD"].includes(request.method)) {
@@ -1112,7 +1149,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.27", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.28", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
