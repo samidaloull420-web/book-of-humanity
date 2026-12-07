@@ -1306,7 +1306,8 @@ function npLiveEnabled(env){return env.NOWPAYMENTS_OWNER_PILOT==="approved-one-t
 async function npLiveSchema(db){
  await db.batch([
   db.prepare("CREATE TABLE IF NOT EXISTS np_owner_pilot (slot INTEGER PRIMARY KEY CHECK(slot=1),draft_id TEXT NOT NULL UNIQUE,order_id TEXT NOT NULL UNIQUE,payment_id TEXT UNIQUE,pay_address TEXT UNIQUE,created_at INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('creating','quoted','review')),amount_microusd INTEGER NOT NULL CHECK(amount_microusd=10000000))"),
-  db.prepare("CREATE TABLE IF NOT EXISTS np_owner_observations (payment_id TEXT NOT NULL,observed_at INTEGER NOT NULL,provider_status TEXT NOT NULL,decision TEXT NOT NULL,paid_microusd INTEGER,source TEXT NOT NULL CHECK(source IN ('owner','ipn')),PRIMARY KEY(payment_id,observed_at,source))")
+  db.prepare("CREATE TABLE IF NOT EXISTS np_owner_observations (payment_id TEXT NOT NULL,observed_at INTEGER NOT NULL,provider_status TEXT NOT NULL,decision TEXT NOT NULL,paid_microusd INTEGER,source TEXT NOT NULL CHECK(source IN ('owner','ipn')),PRIMARY KEY(payment_id,observed_at,source))"),
+  db.prepare("CREATE TABLE IF NOT EXISTS np_owner_delivery_gate (payment_id TEXT PRIMARY KEY REFERENCES np_owner_pilot(payment_id),order_id TEXT NOT NULL UNIQUE,draft_id TEXT NOT NULL UNIQUE,amount_microusd INTEGER NOT NULL CHECK(amount_microusd=10000000),state TEXT NOT NULL CHECK(state IN ('eligible','hold')),updated_at INTEGER NOT NULL,reason TEXT NOT NULL)")
  ]);
 }
 async function npLiveRequest(env,path,body){
@@ -1323,8 +1324,17 @@ async function npObserve(env,row,source){
  const remote=result.data,decision=npSettlement(row,remote);
  const status=String(remote?.payment_status||"unknown");
  const safeStatus=/^[a-z_]{1,32}$/.test(status)?status:"unknown";
- await env.DB.prepare("INSERT OR IGNORE INTO np_owner_observations(payment_id,observed_at,provider_status,decision,paid_microusd,source) VALUES(?,?,?,?,?,?)").bind(row.payment_id,Date.now(),safeStatus,decision,npMicro(remote?.actually_paid),source).run();
- return {decision,http:result.http,status:safeStatus};
+ const now=Date.now();
+ const statements=[env.DB.prepare("INSERT OR IGNORE INTO np_owner_observations(payment_id,observed_at,provider_status,decision,paid_microusd,source) VALUES(?,?,?,?,?,?)").bind(row.payment_id,now,safeStatus,decision,npMicro(remote?.actually_paid),source)];
+ // This gate does not send documents, alter public sales or credit revenue.
+ // A hold is sticky; no later or out-of-order observation clears it automatically.
+ const gateState=npGateDecision(decision);
+ if(npLiveEnabled(env)&&gateState){
+  statements.push(env.DB.prepare("INSERT INTO np_owner_delivery_gate(payment_id,order_id,draft_id,amount_microusd,state,updated_at,reason) SELECT payment_id,order_id,draft_id,amount_microusd,?,?,? FROM np_owner_pilot WHERE slot=1 AND payment_id=? AND order_id=? AND draft_id=? AND state='quoted' ON CONFLICT(payment_id) DO UPDATE SET state=CASE WHEN np_owner_delivery_gate.state='hold' OR excluded.state='hold' THEN 'hold' ELSE 'eligible' END,updated_at=MAX(np_owner_delivery_gate.updated_at,excluded.updated_at),reason=CASE WHEN np_owner_delivery_gate.state='hold' THEN np_owner_delivery_gate.reason ELSE excluded.reason END").bind(gateState,now,decision,row.payment_id,row.order_id,row.draft_id));
+ }
+ await env.DB.batch(statements);
+ const gate=await env.DB.prepare("SELECT state FROM np_owner_delivery_gate WHERE payment_id=? AND order_id=? AND draft_id=?").bind(row.payment_id,row.order_id,row.draft_id).first();
+ return {decision,http:result.http,status:safeStatus,gate:gate?.state||"not-issued"};
 }
 function npOwnerForm(env,id="",message="",status=200){
  const enabled=npLiveEnabled(env);
@@ -1351,14 +1361,14 @@ async function handleNPOwnerOrder(request,env){
    if(!row||row.draft_id!==id)return npOwnerForm(env,id,"لا توجد فاتورة لهذا الطلب.",404);
    if(row.state!=="quoted")return npOwnerForm(env,id,"محاولة إنشاء سابقة تحتاج مراجعة يدوية لدى المزود. لا تكرر الإنشاء.",409);
    const result=await npObserve(env,row,"owner");
-   return npOwnerForm(env,id,"رقم الدفع: "+row.payment_id+" | حالة المزود: "+(result.status||"غير متاحة")+" | القرار: "+result.decision+" | HTTP "+result.http);
+   return npOwnerForm(env,id,"رقم الدفع: "+row.payment_id+" | حالة المزود: "+(result.status||"غير متاحة")+" | القرار: "+result.decision+" | حق التسليم التجريبي: "+(result.gate||"not-issued")+" | HTTP "+result.http);
   }
   const query=new URLSearchParams({currency_from:"usdttrc20",currency_to:"usdttrc20",is_fixed_rate:"false",is_fee_paid_by_user:"false"});
   const minimum=await npLiveRequest(env,"min-amount?"+query);
   const raw=String(minimum.data?.min_amount??"");
   const min=minimum.ok&&/^\d{1,9}(?:\.\d{1,12})?$/.test(raw)&&Number(raw)>0?Number(raw):null;
   const ready=min!==null&&min<=10&&!!env.NOWPAYMENTS_IPN_SECRET;
-  if(action==="preflight")return npOwnerForm(env,id,"المسودة موثقة. الحد الأدنى: "+(min===null?"غير متاح (HTTP "+minimum.http+")":min+" USDT")+"؛ مفتاح IPN: "+(env.NOWPAYMENTS_IPN_SECRET?"موجود":"غير موجود")+"؛ ملاءمة أولية: "+(ready?"نعم":"غير مؤكدة")+"؛ لم تُنشأ فاتورة.");
+  if(action==="preflight"){const checks=npGateChecks();return npOwnerForm(env,id,"المسودة موثقة. الحد الأدنى: "+(min===null?"غير متاح (HTTP "+minimum.http+")":min+" USDT")+"؛ مفتاح IPN: "+(env.NOWPAYMENTS_IPN_SECRET?"موجود":"غير موجود")+"؛ ملاءمة أولية: "+(ready?"نعم":"غير مؤكدة")+"؛ فحص سياسة حق التسليم: "+checks.filter(x=>x[1]).length+"/"+checks.length+"؛ هذا الفحص لا ينشئ فاتورة.");}
   if(!npLiveEnabled(env)||form.get("confirm")!=="yes"||!ready)return npOwnerForm(env,id,"إنشاء الفاتورة مقفل أو لم تتحقق الشروط.",403);
   if(row)return npOwnerForm(env,id,"تم حجز محاولة الاختبار الوحيدة سابقًا. راجع المزود أو اقرأ الحالة.",409);
   const orderId="humanity-owner-"+id;
@@ -1375,6 +1385,18 @@ async function handleNPOwnerOrder(request,env){
   await env.DB.prepare("UPDATE np_owner_pilot SET state='quoted',payment_id=?,pay_address=? WHERE slot=1 AND state='creating'").bind(pid,p.pay_address).run();
   return npOwnerForm(env,id,"أنشئت فاتورة اختبار واحدة بقيمة 10 USDT. رقم الدفع: "+pid+". لا تدفع قبل مراجعة الفاتورة والرسوم؛ لم يُعرض عنوان دفع.");
  }catch{return npOwnerForm(env,id,"تعذر إكمال الطلب. إذا سبق طلب الإنشاء، راجع المزود قبل أي إعادة.",503)}
+}
+
+
+// Only authenticated provider GET observations can reach this policy.
+function npGateDecision(decision){
+ if(decision==="eligible")return "eligible";
+ if(["review","closed","identity-mismatch","quote-mismatch","invalid-invoice"].includes(decision))return "hold";
+ return null;
+}
+function npGateChecks(){
+ const cases=[["دفع مطابق مكتمل","eligible","eligible"],["قيد الانتظار","pending",null],["دفعة جزئية","partial",null],["مبلغ يحتاج مراجعة","review","hold"],["دفع مغلق أو مسترد","closed","hold"],["عدم تطابق الهوية","identity-mismatch","hold"],["عدم تطابق الفاتورة","quote-mismatch","hold"],["انقطاع المزود","provider-unavailable",null]];
+ return cases.map(([label,d,want])=>[label,npGateDecision(d)===want]);
 }
 
 // Initial service layer. Sales and data collection stay disabled.
@@ -1413,7 +1435,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.32", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.33", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
