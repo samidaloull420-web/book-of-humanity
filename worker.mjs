@@ -1735,7 +1735,7 @@ function humanityRegistrationUI(env,lang,step="start",message="",status=200,draf
  const error=message?'<p class="notice" role="alert">'+esc(message)+'</p>':"";
  let body="";
  if(step==="verified"){
-  body='<h1>'+t("Email verified","تم تأكيد البريد الإلكتروني")+'</h1><p>'+t("Your registration draft was saved. No invoice has been issued, and no payment has been taken.","تم حفظ مسودة تسجيلك. لم تصدر فاتورة ولم يُحصّل أي مبلغ.")+'</p><p>'+t("Reference","رقم المرجع")+': <b dir="ltr">'+esc(uuidFormat.test(draftId)?draftId:"")+'</b></p><p>'+t("Checkout is still closed. Do not transfer funds.","الدفع لا يزال مغلقاً. لا تحول أي أموال.")+'</p>';
+  body='<h1>'+t("Email verified","تم تأكيد البريد الإلكتروني")+'</h1><p>'+t("Your registration draft was saved. No invoice has been issued, and no payment has been taken.","تم حفظ مسودة تسجيلك. لم تصدر فاتورة ولم يُحصّل أي مبلغ.")+'</p><p>'+t("Reference","رقم المرجع")+': <b dir="ltr">'+esc(uuidFormat.test(draftId)?draftId:"")+'</b></p><p>'+(humanityCheckoutApproved(env)&&env.HUMANITY_PAYMENT_INSTRUCTIONS==="approved-instructions"?'<a href="/checkout?lang='+lang+'">'+t("Continue to checkout","متابعة إلى الدفع")+'</a>':t("Checkout is still closed. Do not transfer funds.","الدفع لا يزال مغلقاً. لا تحول أي أموال."))+'</p>';
  }else if(step==="verify"){
   body='<h1>'+t("Verify your email","تحقق من بريدك")+'</h1><p>'+t("Enter the eight-digit code sent to your email. It expires after 15 minutes. Do not share it with anyone.","أدخل الرمز المكون من ثمانية أرقام المرسل إلى بريدك. تنتهي صلاحيته بعد 15 دقيقة. لا تشاركه مع أحد.")+'</p>'+error+'<form method="post" action="/register/verify?lang='+lang+'">'+hidden+'<label>'+t("Verification code","رمز التحقق")+'<input type="text" name="code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="one-time-code" dir="ltr" required></label>'+checkoutChallenge("commercial_verify")+'<button>'+t("Confirm email","تأكيد البريد")+'</button></form>';
  }else{
@@ -1778,7 +1778,7 @@ async function humanityRegistrationWeb(request,env,action=""){
 // Commercial payment staging. No environment flags are enabled by this change.
 // An invoice is created at most once per verified draft. Ambiguous creates are held for review.
 function humanityCheckoutApproved(env){
- return humanityRegistrationApproved(env)&&env.HUMANITY_CHECKOUT_OPEN==="approved-commercial-checkout"&&!!env.NOWPAYMENTS_API_KEY&&!!env.NOWPAYMENTS_IPN_SECRET;
+ return humanityRegistrationApproved(env)&&humanityFulfillmentApproved(env)&&env.HUMANITY_CHECKOUT_OPEN==="approved-commercial-checkout"&&env.HUMANITY_MERCHANT_APPROVAL==="verified-merchant-and-withdrawal"&&!!env.NOWPAYMENTS_API_KEY&&!!env.NOWPAYMENTS_IPN_SECRET;
 }
 async function humanityCheckoutSchema(db){
  await db.batch([
@@ -1823,7 +1823,9 @@ async function handleHumanityCommercialCheckout(request,env,action){
    if(row.state!=="quoted")return reply({status:"manual-review"});
    const claim=await db.prepare("UPDATE commercial_invoice_v1 SET last_check=? WHERE draft_id=? AND last_check<=?").bind(now,draft.id,now-15000).run();
    if(Number(claim.meta?.changes)!==1)return reply({error:"rate-limit"},429);
-   return reply({status:"observed",...(await humanityCommercialObserve(env,row))});
+   const observed=await humanityCommercialObserve(env,row);
+   const delivery=await db.prepare("SELECT state FROM commercial_fulfillment_v1 WHERE draft_id=?").bind(draft.id).first();
+   return reply({status:"observed",...observed,delivery:delivery?.state||"not-issued"});
   }
   if(action!=="create"||form.get("confirm")!=="yes")return reply({error:"explicit-confirmation-required"},400);
   if(row)return reply({status:"invoice-already-exists",state:row.state},409);
@@ -1913,8 +1915,51 @@ async function handleHumanityFulfillmentAdmin(request,env){
  }catch{return page("تعذر قراءة الحالة",503)}
 }
 
+
+// Customer-facing invoice layout. Live instructions additionally require explicit release.
+// Provider status is checked every time before exposing an address; never show expired or partial invoices.
+async function humanityCheckoutWeb(request,env,action="view"){
+ const url=new URL(request.url),lang=url.searchParams.get("lang")==="ar"?"ar":"en",ar=lang==="ar",t=(en,a)=>esc(ar?a:en);
+ const page=(body,status=200)=>new Response('<!doctype html><html lang="'+lang+'" dir="'+(ar?"rtl":"ltr")+'"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>The Book of Humanity | Checkout</title><style>*{box-sizing:border-box}body{background:#10151e;color:#f8f1e0;font:16px/1.8 system-ui;margin:0}main{max-width:650px;margin:auto;padding:22px}h1,a{color:#e5ca91}article{border:1px solid #a88b56;padding:20px;border-radius:12px}button{width:100%;padding:14px;margin-top:12px;border:0;border-radius:8px;background:#e5ca91;color:#10151e;font:700 16px system-ui}input{max-width:100%;font:inherit}code{display:block;overflow-wrap:anywhere;user-select:all;background:#1c2533;padding:12px}small{color:#bac4d0}</style><main><small>THE BOOK OF HUMANITY</small><h1>'+t("Your invoice","فاتورتك")+'</h1>'+body+'<p><a href="/"> '+t("Home","الرئيسية")+'</a></p></main></html>',{status,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Frame-Options":"DENY","X-Content-Type-Options":"nosniff","Referrer-Policy":"same-origin","X-Robots-Tag":"noindex, nofollow","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; script-src https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"}});
+ if(url.hostname!==officialHost)return page(t("Official domain required.","استخدم النطاق الرسمي."),403);
+ if(!humanityCheckoutApproved(env)||env.HUMANITY_PAYMENT_INSTRUCTIONS!=="approved-instructions")return page(t("Checkout is closed. Do not send funds.","الدفع مغلق. لا ترسل أموالاً."),503);
+ if(action==="create"){
+  const response=await handleHumanityCommercialCheckout(request,env,"create"),data=await response.json();
+  if(!response.ok&&data.status!=="invoice-already-exists")return page(t("Invoice could not be confirmed. Do not send funds; contact support.","لم يتأكد إصدار الفاتورة. لا ترسل أموالاً وتواصل مع الدعم."),response.status);
+  return new Response(null,{status:303,headers:{Location:"/checkout?lang="+lang,"Cache-Control":"no-store"}});
+ }
+ if(request.method!=="GET")return page(t("Method not allowed.","طريقة غير مسموحة."),405);
+ const cookie=(request.headers.get("Cookie")||"").match(/(?:^|;\s*)__Host-humanity_commercial=([a-f0-9]{64})(?:;|$)/);
+ if(!cookie)return page(t("Verification session expired. Contact support for existing orders.","انتهت جلسة التحقق. تواصل مع الدعم للطلبات السابقة."),403);
+ try{
+  const hash=await hashCode(cookie[1]),db=env.DB,now=Date.now();
+  const draft=await db.prepare("SELECT d.id FROM commercial_reg_drafts_v1 d JOIN commercial_reg_sessions_v1 s ON s.session_hash=d.session_hash WHERE d.session_hash=? AND s.state='verified' AND s.expires_at>=? AND d.terms_version=?").bind(hash,Math.floor(now/1000),String(env.HUMANITY_TERMS_VERSION)).first();
+  if(!draft)return page(t("Verification required.","التحقق مطلوب."),403);
+  await humanityCheckoutSchema(db);
+  const row=await db.prepare("SELECT * FROM commercial_invoice_v1 WHERE draft_id=?").bind(draft.id).first();
+  if(!row)return page('<article><p>'+t("Price: exactly 10 USDT (TRC20). Wallet or exchange fees may apply separately.","السعر: 10 USDT بالضبط (TRC20). قد تفرض المحفظة أو المنصة رسوماً منفصلة.")+'</p><form method="post" action="/checkout/create?lang='+lang+'"><label><input type="checkbox" name="confirm" value="yes" required> '+t("Create my unique invoice.","أنشئ فاتورتي المستقلة.")+'</label>'+checkoutChallenge("commercial_invoice")+'<button>'+t("Create invoice","إنشاء الفاتورة")+'</button></form></article>');
+  if(row.state!=="quoted")return page(t("Invoice requires manual review. Do not pay.","الفاتورة تحتاج مراجعة. لا تدفع."),409);
+  const claim=await db.prepare("UPDATE commercial_invoice_v1 SET last_check=? WHERE draft_id=? AND last_check<=?").bind(now,draft.id,now-15000).run();
+  if(Number(claim.meta?.changes)!==1)return page(t("Status checked recently. Do not repeat a transfer.","تم فحص الحالة مؤخراً. لا تكرر التحويل."),429);
+  const observed=await humanityCommercialObserve(env,row);
+  const status=await npLiveRequest(env,"payment/"+encodeURIComponent(row.payment_id));
+  const remote=status.data;
+  const eligible=observed.decision==="eligible"&&observed.entitlement==="eligible";
+  const payable=status.ok&&npSettlement(row,remote)==="pending"&&remote.payment_status==="waiting"&&npMicro(remote.actually_paid)===0&&observed.entitlement==="not-issued"&&now-row.created_at<600000;
+  const delivery=await db.prepare("SELECT state FROM commercial_fulfillment_v1 WHERE draft_id=?").bind(draft.id).first();
+  let body='<article><p>'+t("Order reference","مرجع الطلب")+': <code dir="ltr">'+esc(draft.id)+'</code></p>';
+  if(eligible)body+='<p>'+t("Payment verified. Your documents are queued for delivery. Do not pay again.","تم تأكيد الدفع. وثائقك في طابور التسليم. لا تدفع مجدداً.")+'</p><p>'+t("Delivery","التسليم")+': '+esc(delivery?.state||"pending")+'</p>';
+  else if(payable)body+='<p>'+t("Send exactly 10 USDT using TRON (TRC20) only. Use any compatible wallet or exchange. No wallet signature is required.","حوّل 10 USDT بالضبط عبر شبكة TRON (TRC20) فقط. استخدم أي محفظة أو منصة متوافقة. لا يلزم توقيع المحفظة.")+'</p><code dir="ltr">'+esc(row.pay_address)+'</code><p>'+t("Before sending, verify network, amount and invoice validity. Do not reuse this address or send a second payment.","قبل التحويل تحقق من الشبكة والمبلغ وصلاحية الفاتورة. لا تعد استخدام العنوان أو التحويل مرتين.")+'</p>';
+  else body+='<p>'+t("Payment status requires confirmation or review. Do not send or repeat funds.","حالة الدفع تحتاج تأكيداً أو مراجعة. لا ترسل أو تكرر التحويل.")+'</p>';
+  return page(body+'</article><p><a href="/checkout?lang='+lang+'">'+t("Refresh status","تحديث الحالة")+'</a></p><p><a href="mailto:support@onehumanitybook.com">'+t("Contact support","تواصل مع الدعم")+'</a></p>');
+ }catch{return page(t("Checkout unavailable. Do not send funds.","الدفع غير متاح. لا ترسل أموالاً."),503)}
+}
+
 // Initial service layer. Sales and data collection stay disabled.
 export default {
+  async scheduled(controller,env,ctx){
+    if(humanityFulfillmentApproved(env))ctx.waitUntil(humanityFulfillNext(env).catch(()=>{}));
+  },
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
     if (["/api/mail-test","/api/registration-test","/api/official-mail-test"].includes(path)) return new Response("Completed test retired",{status:410});
@@ -1943,6 +1988,8 @@ export default {
     if (path === "/gateway-order-pilot") return handleNPOwnerOrder(request,env);
     if (path === npIPNPath) return handleNPIPN(request,env);
     if (path === "/fulfillment-admin") return handleHumanityFulfillmentAdmin(request,env);
+    if (path === "/checkout") return humanityCheckoutWeb(request,env);
+    if (path === "/checkout/create") return humanityCheckoutWeb(request,env,"create");
     if (path === "/register") return humanityRegistrationWeb(request,env);
     if (path === "/register/start") return humanityRegistrationWeb(request,env,"start");
     if (path === "/register/verify") return humanityRegistrationWeb(request,env,"verify");
@@ -1958,7 +2005,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.48", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.49", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
