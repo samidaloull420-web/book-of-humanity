@@ -1496,7 +1496,7 @@ async function humanityBrowserPDF(env,kind,lang,record=null){
  return {content:btoa(raw),size:bytes.length};
 }
 function humanityPDFRenderForm(env,message="",status=200,draft=""){
- return pilotPage('<h2>اختبار PDF العربي والإنجليزي</h2><p>إنشاء ملف PDF واحد يضم الشهادة والصفحة والغلاف (ثلاث صفحات A4) في طلب طباعة واحد وإرساله إلى بريد المشروع فقط. لا تستخدم هذه التجربة بيانات مشترين أو مدفوعات.</p><p>ربط محرك الطباعة: '+(env.BROWSER?'موجود':'غير موجود')+'</p><p>'+esc(message)+'</p><form method="post" action="/document-pdf-test">'+ownerField+'<label>لغة النموذج<select name="lang" style="display:block;width:100%;padding:10px"><option value="ar">العربية</option><option value="en">English</option></select></label><label>رقم مسودة موثقة (اختياري للتخصيص)<input name="draft" dir="ltr" maxlength="36" value="'+esc(uuidFormat.test(draft)?draft:"")+'"></label><button name="action" value="download">تنزيل PDF مباشرة (بدون بريد)</button><p></p><button name="action" value="email">إرسال PDF إلى بريد المشروع</button></form><p>إرسال واحد لكل لغة. لا تُعاد محاولة البريد تلقائياً عند عدم وضوح النتيجة. التنزيل مستقل عن الإرسال.</p>',status);
+ return pilotPage('<h2>اختبار PDF العربي والإنجليزي</h2><p>إنشاء ملف PDF واحد يضم الشهادة والصفحة والغلاف (ثلاث صفحات A4) في طلب طباعة واحد وإرساله إلى بريد المشروع فقط. لا تستخدم هذه التجربة بيانات مشترين أو مدفوعات.</p><p>ربط محرك الطباعة: '+(env.BROWSER?'موجود':'غير موجود')+'</p><p>'+esc(message)+'</p><form method="post" action="/document-pdf-test">'+ownerField+'<label>لغة النموذج<select name="lang" style="display:block;width:100%;padding:10px"><option value="ar">العربية</option><option value="en">English</option></select></label><label>رقم مسودة موثقة (اختياري للتخصيص)<input name="draft" dir="ltr" maxlength="36" value="'+esc(uuidFormat.test(draft)?draft:"")+'"></label><button name="action" value="download">تنزيل PDF مباشرة (بدون بريد)</button><p></p><button name="action" value="email">إرسال PDF إلى بريد المشروع</button><p></p><button name="action" value="retry-email">إعادة اختبار الإرسال بعد إصلاح التوافق (مرة واحدة)</button></form><p>إرسال واحد لكل لغة. لا تُعاد محاولة البريد تلقائياً عند عدم وضوح النتيجة. التنزيل مستقل عن الإرسال.</p>',status);
 }
 async function handleHumanityPDFRenderTest(request,env){
  const url=new URL(request.url);
@@ -1512,7 +1512,8 @@ async function handleHumanityPDFRenderTest(request,env){
  if(!["ar","en"].includes(lang))return humanityPDFRenderForm(env,"لغة غير صالحة.",400);
  const db=env.DB,id="humanity-print-v1-"+lang;
  if(form.get("action")==="download")return humanityPDFDownload(env,lang,String(form.get("draft")||"").trim());
- if(String(form.get("draft")||"").trim())return humanityPersonalMailTest(env,lang,String(form.get("draft")||"").trim());
+ if(String(form.get("draft")||"").trim())return humanityPersonalMailTest(env,lang,String(form.get("draft")||"").trim(),form.get("action")==="retry-email");
+ if(form.get("action")==="retry-email")return humanityPDFRenderForm(env,"إعادة الاختبار تتطلب مسودة موثقة.",400);
  if(!env.RESEND_API_KEY||!env.MAIL_TEST_TO)return humanityPDFRenderForm(env,"إعدادات البريد غير مكتملة.",503);
  try{
   await db.prepare("CREATE TABLE IF NOT EXISTS bilingual_pdf_test (id TEXT PRIMARY KEY,state TEXT NOT NULL CHECK(state IN ('rendering','render_error','sending','accepted','review','unknown')),updated_at INTEGER NOT NULL,provider_id TEXT)").run();
@@ -1569,7 +1570,7 @@ async function humanityPDFDownload(env,lang,draft=""){
 }
 
 
-async function humanityPersonalMailTest(env,lang,draft){
+async function humanityPersonalMailTest(env,lang,draft,retry=false){
  if(!uuidFormat.test(draft)||!env.MAIL_TEST_TO||!env.RESEND_API_KEY)return humanityPDFRenderForm(env,"المسودة أو إعدادات البريد غير صالحة.",400,draft);
  const db=env.DB,id="humanity-personal-mail-v1-"+draft+"-"+lang;
  const answer=(m,code=200)=>humanityPDFRenderForm(env,m,code,draft);
@@ -1578,14 +1579,22 @@ async function humanityPersonalMailTest(env,lang,draft){
   if(!record)return answer("لا توجد مسودة اختبار موثقة لبريد المالك.",404);
   await db.batch([
    db.prepare("CREATE TABLE IF NOT EXISTS personal_pdf_mail_test(id TEXT PRIMARY KEY,state TEXT NOT NULL CHECK(state IN ('rendering','render_error','sending','accepted','review','unknown')),diagnostic TEXT NOT NULL,updated_at INTEGER NOT NULL,provider_id TEXT)"),
+   db.prepare("CREATE TABLE IF NOT EXISTS personal_pdf_mail_retry(id TEXT PRIMARY KEY,created_at INTEGER NOT NULL)"),
    db.prepare("CREATE TABLE IF NOT EXISTS bilingual_pdf_download_limit(slot INTEGER PRIMARY KEY CHECK(slot=1),last_request INTEGER NOT NULL)")
   ]);
-  const old=await db.prepare("SELECT state,diagnostic FROM personal_pdf_mail_test WHERE id=?").bind(id).first();
-  if(old&&old.state!=="render_error")return answer("حالة محاولة الإرسال السابقة: "+old.state+" | "+old.diagnostic+". لا إعادة إرسال تلقائية.");
+  const old=await db.prepare("SELECT state,diagnostic,updated_at FROM personal_pdf_mail_test WHERE id=?").bind(id).first();
+  const allowedRetry=retry&&old?.state==="unknown"&&old.diagnostic==="network-error"&&old.updated_at>=Date.now()-3600000;
+  if(retry&&!allowedRetry)return answer("لا توجد محاولة متوافقة مع إعادة الاختبار الآمنة.",409);
+  if(old&&old.state!=="render_error"&&!allowedRetry)return answer("حالة محاولة الإرسال السابقة: "+old.state+" | "+old.diagnostic+". لا إعادة إرسال تلقائية.");
   const now=Date.now();
   const limit=await db.prepare("INSERT INTO bilingual_pdf_download_limit(slot,last_request) VALUES(1,?) ON CONFLICT(slot) DO UPDATE SET last_request=excluded.last_request WHERE bilingual_pdf_download_limit.last_request<=?").bind(now,now-60000).run();
   if(Number(limit.meta?.changes)!==1)return answer("تم استخدام محرك الطباعة خلال الدقيقة السابقة. لا يُرسل بريد.",429);
-  const claim=await db.prepare("INSERT INTO personal_pdf_mail_test(id,state,diagnostic,updated_at) VALUES(?,'rendering','not-sent',?) ON CONFLICT(id) DO UPDATE SET state='rendering',diagnostic='not-sent',updated_at=excluded.updated_at WHERE personal_pdf_mail_test.state='render_error'").bind(id,now).run();
+  let claim;
+  if(allowedRetry){
+   const once=await db.prepare("INSERT OR IGNORE INTO personal_pdf_mail_retry(id,created_at) VALUES(?,?)").bind(id,now).run();
+   if(Number(once.meta?.changes)!==1)return answer("سبق استخدام إعادة الاختبار الوحيدة.",409);
+   claim=await db.prepare("UPDATE personal_pdf_mail_test SET state='rendering',diagnostic='not-sent',updated_at=? WHERE id=? AND state='unknown' AND diagnostic='network-error' AND updated_at=?").bind(now,id,old.updated_at).run();
+  }else claim=await db.prepare("INSERT INTO personal_pdf_mail_test(id,state,diagnostic,updated_at) VALUES(?,'rendering','not-sent',?) ON CONFLICT(id) DO UPDATE SET state='rendering',diagnostic='not-sent',updated_at=excluded.updated_at WHERE personal_pdf_mail_test.state='render_error'").bind(id,now).run();
   if(Number(claim.meta?.changes)!==1)return answer("المحاولة محجوزة بالفعل.",409);
   let pdf;
   try{pdf=await humanityBrowserPDF(env,"bundle",lang,record)}
@@ -1648,7 +1657,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.42", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.43", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
