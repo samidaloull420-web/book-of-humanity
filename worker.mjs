@@ -1,3 +1,5 @@
+import { initDirectLedger,reserveDirectInvoice,bindDirectAddress,settleDirectReceipt } from "./direct-commerce.mjs";
+import { humanityCampaignPrice } from "./campaign-pricing.mjs";
 import { matchDedicatedReceipt } from "./dedicated-payments.mjs";
 import { keccak256, toUtf8Bytes, recoverAddress, SigningKey, getBytes, encodeBase58, decodeBase58, toBeHex, HDNodeWallet, HDNodeVoidWallet } from "ethers";
 async function tokenMatches(input, expected) {
@@ -1641,6 +1643,7 @@ function humanityCommercialPreview(request){
  const options=[["ar","العربية"],["en","English"]].map(([k,v])=>'<a href="/register?lang='+k+'" '+(k===lang?'aria-current="page"':'')+'>'+esc(v)+'</a>').join(" ");
  const rules=[
  ["Digital product","منتج رقمي","The planned 30-day campaign price starts at 1 USDT on day 1 and increases by 1 USDT each day, reaching 30 USDT on day 30 (TRON / TRC20). A verified purchase is intended to include a printable personal page and participation certificate, plus a personalized cover and access to the shared digital edition. It is not a donation, investment or physical book.","يبدأ سعر الحملة المخطط لها من 1 USDT في اليوم الأول، ويزداد بمقدار 1 USDT يومياً حتى 30 USDT في اليوم الثلاثين (TRON / TRC20). يشمل الشراء المؤكد وفق الخطة صفحة شخصية قابلة للطباعة وشهادة مشاركة وغلافاً شخصياً والوصول إلى الإصدار الرقمي المشترك. ليس تبرعاً أو استثماراً أو كتاباً ورقياً."],
+ ["One original and auction","النسخة الأصلية والمزاد","The project plans to assemble approved contributions into one designated original digital master and offer it at auction. All auction proceeds belong to the project; participants receive no ownership, royalties, financial returns or share of proceeds. Participant digital access and personal documents are not additional originals. No sale or sale price is guaranteed.","يخطط المشروع لجمع المشاركات المعتمدة في نسخة رقمية أصلية مرجعية واحدة وطرحها للبيع في مزاد. تعود حصيلة المزاد للمشروع ولا تمنح المشاركة ملكية أو حقوق عوائد أو أرباحاً مالية أو حصة من الحصيلة. لا يُعد الوصول الرقمي والوثائق الشخصية نسخاً أصلية إضافية. لا يوجد ضمان لإتمام البيع أو سعره."],
  ["Delivery and release","التسليم والإصدار","Personal documents are intended to be available after verified payment. The shared edition release date will be confirmed after the campaign launch date and duration are set. Final delivery deadlines, access period and remedies for delays must be published before sales.","يُخطط لإتاحة الوثائق الشخصية بعد تأكيد الدفع. سيُحدد موعد الإصدار المشترك بعد تثبيت موعد انطلاق الحملة ومدتها. يجب نشر مواعيد التسليم النهائية ومدة الوصول وآلية معالجة التأخير قبل البيع."],
  ["Publication permission","إذن النشر","Participants must have the right to submit their text and any optional image. They must explicitly approve publication of the chosen display name, country and message. The planned permission is non-exclusive and limited to preparing and distributing the edition. Marketing reuse requires separate permission.","يجب أن يمتلك المشارك حق تقديم النص وأي صورة اختيارية. ويجب الموافقة صراحة على نشر اسم العرض والدولة والرسالة. الإذن المخطط غير حصري ومحدود بإعداد الإصدار وتوزيعه. الاستخدام التسويقي يحتاج إلى إذن منفصل."],
  ["Content standards","ضوابط المحتوى","The planned edition will not accept unlawful content, threats, harassment, private information about others, or copyright violations. Procedures for moderation, corrections, rejected submissions and any associated refunds must be finalized before checkout.","لا يقبل الإصدار المخطط محتوى غير قانوني أو تهديدات أو مضايقات أو معلومات خاصة بالآخرين أو انتهاكات لحقوق النشر. يجب استكمال إجراءات المراجعة والتصحيح والطلبات المرفوضة وأي استرداد مرتبط بها قبل الدفع."],
@@ -1729,6 +1732,109 @@ async function handleHumanityCommercialRegistration(request,env,action){
  }catch{return reply({error:"registration-unavailable"},503)}
 }
 
+
+// Staging only. Public registration remains closed until direct checkout, recovery and fulfillment are tested.
+function humanityDirectRegistrationApproved(env){return false;}
+async function humanityDirectRegistrationSchema(db){
+ await initDirectLedger(db);
+ await db.batch([
+  db.prepare("CREATE TABLE IF NOT EXISTS direct_reg_sessions_v2(session_hash TEXT PRIMARY KEY,draft_id TEXT NOT NULL UNIQUE,email TEXT NOT NULL,name TEXT NOT NULL,country TEXT NOT NULL,message TEXT NOT NULL,lang TEXT NOT NULL CHECK(lang IN ('ar','en')),terms_version TEXT NOT NULL,consent_at INTEGER NOT NULL,ip_hash TEXT NOT NULL,otp_hash TEXT NOT NULL,expires_at INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL CHECK(state IN ('sending','sent','failed','verified')),verified_at INTEGER)"),
+  db.prepare("CREATE INDEX IF NOT EXISTS direct_reg_email_time_v2 ON direct_reg_sessions_v2(email,consent_at)"),
+  db.prepare("CREATE INDEX IF NOT EXISTS direct_reg_ip_time_v2 ON direct_reg_sessions_v2(ip_hash,consent_at)"),
+ ]);
+}
+async function handleHumanityDirectRegistration(request,env,action){
+ const reply=humanityRegistrationJSON,url=new URL(request.url);
+ if(url.hostname!==officialHost)return reply({error:"official-domain-required"},403);
+ if(!humanityDirectRegistrationApproved(env))return reply({error:"registration-closed"},503);
+ if(request.method!=="POST")return reply({error:"method-not-allowed"},405);
+ if(request.headers.get("Origin")!==url.origin||request.headers.get("Sec-Fetch-Site")==="cross-site")return reply({error:"origin"},403);
+ if(!env.DB||!env.RESEND_API_KEY||!env.TURNSTILE_SECRET_KEY)return reply({error:"configuration"},503);
+ const form=await smallForm(request);
+ if(!form)return reply({error:"invalid-form"},400);
+ const check=await verifyTurnstile(request,env,form.get("cf-turnstile-response")||"",action==="start"?"commercial_start":"commercial_verify");
+ if(!check.ok)return reply({error:"challenge"},403);
+ const db=env.DB,now=Math.floor(Date.now()/1000),secret=env.HUMANITY_REGISTRATION_SECRET,terms=String(env.HUMANITY_TERMS_VERSION);
+ try{
+  await humanityDirectRegistrationSchema(db);
+  if(action==="start"){
+   const fields=humanityCommercialFields(form,terms);
+   if(!fields)return reply({error:"invalid-fields-or-consent"},400);
+   const ip=request.headers.get("CF-Connecting-IP");
+   if(!ip)return reply({error:"network-identity-unavailable"},403);
+   const ipHash=await registrationDigest(secret,"ip-rate",ip),session=randomHex(32),sessionHash=await hashCode(session),draft=crypto.randomUUID(),code=registrationCode(),digest=await registrationDigest(secret,sessionHash,code);
+   // Retain transient session data for at most a day when new registrations occur.
+   // The operational retention and deletion schedule still requires approval.
+   await db.prepare("DELETE FROM direct_reg_sessions_v2 WHERE expires_at<?").bind(now-86400).run();
+   const claim=await db.prepare("INSERT INTO direct_reg_sessions_v2(session_hash,draft_id,email,name,country,message,lang,terms_version,consent_at,ip_hash,otp_hash,expires_at,state) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,'sending' WHERE (SELECT COUNT(*) FROM direct_reg_sessions_v2 WHERE email=? AND consent_at>=?)<3 AND (SELECT COUNT(*) FROM direct_reg_sessions_v2 WHERE ip_hash=? AND consent_at>=?)<10 AND (SELECT COUNT(*) FROM direct_reg_sessions_v2 WHERE consent_at>=?)<100").bind(sessionHash,draft,fields.email,fields.name,fields.country,fields.message,fields.lang,terms,now,ipHash,digest,now+900,fields.email,now-900,ipHash,now-900,now-3600).run();
+   if(Number(claim.meta?.changes)!==1)return reply({error:"rate-limit"},429);
+   let accepted=false;
+   try{
+    const res=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":"humanity-direct-reg-"+draft},redirect:"manual",signal:AbortSignal.timeout(10000),body:JSON.stringify({from:sender,to:[fields.email],subject:"The Book of Humanity - Email verification",text:fields.lang==="ar"?"رمز التحقق: "+code+" — صالح لمدة 15 دقيقة. لم يتم إنشاء فاتورة أو تحصيل أي مبلغ.":"Your verification code: "+code+" — valid for 15 minutes. No invoice or payment has been created."})});
+    accepted=res.ok;
+   }catch{}
+   await db.prepare("UPDATE direct_reg_sessions_v2 SET state=? WHERE session_hash=? AND state='sending'").bind(accepted?"sent":"failed",sessionHash).run();
+   if(!accepted)return reply({error:"email-unconfirmed"},502);
+   return reply({status:"verification-required",expires_in:900},200,session);
+  }
+  const cookie=(request.headers.get("Cookie")||"").match(/(?:^|;\s*)__Host-humanity_commercial=([a-f0-9]{64})(?:;|$)/),code=String(form.get("code")||"");
+  if(!cookie||!/^\d{8}$/.test(code))return reply({error:"invalid-verification"},400);
+  const hash=await hashCode(cookie[1]),digest=await registrationDigest(secret,hash,code);
+  await db.batch([
+   db.prepare("UPDATE direct_reg_sessions_v2 SET attempts=attempts+1,state=CASE WHEN otp_hash=? THEN 'verified' ELSE state END,verified_at=CASE WHEN otp_hash=? THEN ? ELSE verified_at END WHERE session_hash=? AND state='sent' AND expires_at>=? AND attempts<5 AND terms_version=?").bind(digest,digest,now,hash,now,terms),
+   db.prepare("INSERT OR IGNORE INTO direct_verified_drafts_v2(id,session_hash,email,name,country,message,lang,terms_version,consent_at,verified_at) SELECT draft_id,session_hash,email,name,country,message,lang,terms_version,consent_at*1000,verified_at*1000 FROM direct_reg_sessions_v2 WHERE session_hash=? AND state='verified' AND otp_hash=? AND expires_at>=? AND terms_version=?").bind(hash,digest,now,terms)
+  ]);
+  const row=await db.prepare("SELECT d.id FROM direct_verified_drafts_v2 d JOIN direct_reg_sessions_v2 s ON s.session_hash=d.session_hash WHERE d.session_hash=? AND s.otp_hash=? AND s.expires_at>=? AND d.terms_version=?").bind(hash,digest,now,terms).first();
+  if(!row)return reply({error:"verification-failed"},403);
+  return reply({status:"verified-awaiting-checkout",draft_id:row.id,checkout_enabled:false});
+ }catch{return reply({error:"registration-unavailable"},503)}
+}
+
+
+// Staged checkout controller: intentionally disabled until the payment wallet, legal terms,
+// recovery and delivery pipeline are verified in the actual production environment.
+function humanityDirectCheckoutApproved(env){return false;}
+async function handleHumanityDirectCheckout(request,env,action){
+ const reply=humanityRegistrationJSON,url=new URL(request.url);
+ if(url.hostname!==officialHost)return reply({error:"official-domain-required"},403);
+ if(!humanityDirectCheckoutApproved(env))return reply({error:"checkout-closed"},503);
+ if(request.method!=="POST")return reply({error:"method-not-allowed"},405);
+ if(request.headers.get("Origin")!==url.origin||request.headers.get("Sec-Fetch-Site")==="cross-site")return reply({error:"origin"},403);
+ const cookie=(request.headers.get("Cookie")||"").match(/(?:^|;\s*)__Host-humanity_commercial=([a-f0-9]{64})(?:;|$)/);
+ if(!cookie)return reply({error:"verification-required"},403);
+ const form=await smallForm(request);
+ if(!form)return reply({error:"invalid-form"},400);
+ const now=Date.now(),db=env.DB,terms=String(env.HUMANITY_TERMS_VERSION||"");
+ try{
+  const sessionHash=await hashCode(cookie[1]);
+  const draft=await db.prepare("SELECT d.id FROM direct_verified_drafts_v2 d JOIN direct_reg_sessions_v2 s ON s.session_hash=d.session_hash WHERE d.session_hash=? AND s.state='verified' AND s.expires_at>=? AND d.terms_version=?").bind(sessionHash,Math.floor(now/1000),terms).first();
+  if(!draft)return reply({error:"verification-required"},403);
+  let invoice=await db.prepare("SELECT * FROM direct_invoices_v2 WHERE draft_id=?").bind(draft.id).first();
+  if(action==="create"){
+   if(form.get("confirm")!=="yes")return reply({error:"explicit-confirmation-required"},400);
+   const challenge=await verifyTurnstile(request,env,form.get("cf-turnstile-response")||"","commercial_invoice");
+   if(!challenge.ok)return reply({error:"challenge"},403);
+   // Only the public extended key is permitted here. Never accept a seed or private key.
+   const xpub=env.HUMANITY_DIRECT_WALLET_XPUB,node=watchOnlyTronNode(xpub),walletId=await hashCode(xpub);
+   if(!invoice)invoice=await reserveDirectInvoice(db,{draftId:draft.id,termsVersion:terms,startUTC:env.HUMANITY_CAMPAIGN_START_UTC,walletId,now});
+   if(!invoice)return reply({error:"campaign-unavailable"},409);
+   if(invoice.wallet_id!==walletId)return reply({error:"wallet-review"},409);
+   if(invoice.state==="reserved")invoice=await bindDirectAddress(db,invoice.slot,walletId,await deriveWatchOnlyTron(node,invoice.slot),now);
+  }else if(action==="confirm"){
+   if(!invoice)return reply({error:"no-invoice"},404);
+   const txid=String(form.get("txid")||"").trim().toLowerCase();
+   if(!hex64(txid))return reply({error:"invalid-txid"},400);
+   // Per-invoice request throttle; receipt is always fetched from the trusted node.
+   await db.prepare("CREATE TABLE IF NOT EXISTS direct_receipt_checks_v2(slot INTEGER PRIMARY KEY,last_check INTEGER NOT NULL)").run();
+   const claim=await db.prepare("INSERT INTO direct_receipt_checks_v2(slot,last_check) VALUES(?,?) ON CONFLICT(slot) DO UPDATE SET last_check=excluded.last_check WHERE direct_receipt_checks_v2.last_check<=?").bind(invoice.slot,now,now-15000).run();
+   if(Number(claim.meta?.changes)!==1)return reply({error:"rate-limit"},429);
+   const result=await settleDirectReceipt(db,invoice.slot,await fetchSolidReceipt(txid,env),txid,now);
+   return reply(result);
+  }else if(action!=="status")return reply({error:"invalid-action"},400);
+  if(!invoice)return reply({status:"no-invoice"});
+  return reply({status:invoice.state,day:invoice.campaign_day,amount_usdt:invoice.amount_microusd/1000000,received_usdt:invoice.received/1000000,expires_utc:new Date(invoice.expires_at).toISOString(),network:"TRC20",payment_address:invoice.state==="unpaid"||invoice.state==="partial"? (invoice.expires_at>now?invoice.pay_address:null):null});
+ }catch{return reply({error:"checkout-unavailable"},503)}
+}
 
 // Server-rendered registration flow using the commercial registration backend.
 // It is deliberately inaccessible until final bilingual terms and launch approval are configured.
@@ -1969,6 +2075,51 @@ async function humanityCheckoutWeb(request,env,action="view"){
 }
 
 
+// Staged direct fulfillment. No execution until the entire direct checkout is approved.
+// A provider timeout is treated as unknown, not retried automatically.
+function humanityDirectFulfillmentApproved(env){return false;}
+async function humanityDirectFulfillNext(env){
+ if(!humanityDirectFulfillmentApproved(env))return "closed";
+ const db=env.DB,now=Date.now();
+ await initDirectLedger(db);
+ await db.batch([
+  db.prepare("CREATE TABLE IF NOT EXISTS direct_document_archive_v2(slot INTEGER PRIMARY KEY REFERENCES direct_invoices_v2(slot),pdf_base64 TEXT NOT NULL,created_at INTEGER NOT NULL)"),
+  db.prepare("CREATE TABLE IF NOT EXISTS direct_mail_receipts_v2(slot INTEGER PRIMARY KEY REFERENCES direct_invoices_v2(slot),provider_id TEXT NOT NULL,observed_at INTEGER NOT NULL)"),
+  db.prepare("UPDATE direct_delivery_v2 SET state='pending',updated_at=? WHERE state='rendering' AND updated_at<? AND EXISTS(SELECT 1 FROM direct_invoices_v2 i WHERE i.slot=direct_delivery_v2.slot AND i.state='paid')").bind(now,now-600000),
+  db.prepare("UPDATE direct_delivery_v2 SET state='unknown',updated_at=? WHERE state='sending' AND updated_at<?").bind(now,now-600000),
+  db.prepare("UPDATE direct_delivery_v2 SET state='hold',updated_at=? WHERE state IN ('pending','rendering') AND EXISTS(SELECT 1 FROM direct_invoices_v2 i WHERE i.slot=direct_delivery_v2.slot AND i.state<>'paid')").bind(now)
+ ]);
+ const row=await db.prepare("SELECT f.slot,d.id,d.name,d.country,d.message,d.email,d.lang FROM direct_delivery_v2 f JOIN direct_invoices_v2 i ON i.slot=f.slot JOIN direct_verified_drafts_v2 d ON d.id=i.draft_id WHERE f.state='pending' AND i.state='paid' ORDER BY f.created_at LIMIT 1").first();
+ if(!row)return "empty";
+ const claim=await db.prepare("UPDATE direct_delivery_v2 SET state='rendering',updated_at=? WHERE slot=? AND state='pending' AND EXISTS(SELECT 1 FROM direct_invoices_v2 i WHERE i.slot=direct_delivery_v2.slot AND i.state='paid')").bind(now,row.slot).run();
+ if(Number(claim.meta?.changes)!==1)return "claimed";
+ const reset=async state=>{await db.prepare("UPDATE direct_delivery_v2 SET state=?,updated_at=? WHERE slot=? AND state='rendering' AND updated_at=?").bind(state,Date.now(),row.slot,now).run();return state;};
+ let stored;
+ try{
+  stored=await db.prepare("SELECT pdf_base64 FROM direct_document_archive_v2 WHERE slot=?").bind(row.slot).first();
+  if(!stored){
+   const pdf=await humanityBrowserPDF(env,"bundle",row.lang,row,true);
+   if(pdf.content.length>1000000)return await reset("review");
+   await db.prepare("INSERT OR IGNORE INTO direct_document_archive_v2(slot,pdf_base64,created_at) SELECT f.slot,?,? FROM direct_delivery_v2 f JOIN direct_invoices_v2 i ON i.slot=f.slot WHERE f.slot=? AND f.state='rendering' AND f.updated_at=? AND i.state='paid'").bind(pdf.content,Date.now(),row.slot,now).run();
+   stored=await db.prepare("SELECT pdf_base64 FROM direct_document_archive_v2 WHERE slot=?").bind(row.slot).first();
+  }
+  if(!stored?.pdf_base64)return await reset("hold");
+ }catch{return await reset("review")}
+ if(!humanityDirectFulfillmentApproved(env))return await reset("pending");
+ const send=await db.prepare("UPDATE direct_delivery_v2 SET state='sending',updated_at=? WHERE slot=? AND state='rendering' AND updated_at=? AND EXISTS(SELECT 1 FROM direct_invoices_v2 i WHERE i.slot=direct_delivery_v2.slot AND i.state='paid')").bind(Date.now(),row.slot,now).run();
+ if(Number(send.meta?.changes)!==1)return "held-or-claimed";
+ let state="unknown";
+ try{
+  const res=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":"humanity-direct-fulfillment-"+row.id},redirect:"manual",signal:AbortSignal.timeout(20000),body:JSON.stringify({from:sender,to:[row.email],subject:"The Book of Humanity - Your personal documents",text:row.lang==="ar"?"تم تأكيد الدفع. تجد وثائق المشاركة الشخصية في المرفق. إدراج المشاركة في الإصدار المشترك يخضع لشروط النشر. لا تمنح المشاركة أي عوائد مالية.":"Payment verified. Your personal participation documents are attached. Inclusion in the shared edition is subject to publication terms. Participation confers no financial returns.",attachments:[{filename:"Humanity-"+row.id+".pdf",content:stored.pdf_base64}]})});
+  let data=null;try{data=await res.json()}catch{}
+  if(res.ok&&typeof data?.id==="string"&&/^[a-zA-Z0-9-]{1,100}$/.test(data.id)){
+   await db.prepare("INSERT OR IGNORE INTO direct_mail_receipts_v2(slot,provider_id,observed_at) VALUES(?,?,?)").bind(row.slot,data.id,Date.now()).run();state="accepted";
+  }else if(res.status>=400&&res.status<500&&res.status!==408&&res.status!==429)state="review";
+ }catch{}
+ await db.prepare("UPDATE direct_delivery_v2 SET state=?,updated_at=? WHERE slot=? AND state='sending'").bind(state,Date.now(),row.slot).run();
+ return state;
+}
+
 // Reconcile already-created invoices independently of the sales switch.
 // Never create new invoices or move funds from this background handler.
 async function humanityReconcileOne(env){
@@ -2003,18 +2154,6 @@ async function handleHumanityLaunchAdmin(request,env){
  return pilotPage('<h2>جاهزية الإطلاق — فحص الإعدادات</h2><ul>'+checks.map(([label,ok])=>'<li>'+(ok?'✓ ':'✗ ')+esc(label)+'</li>').join("")+'</ul><p>هذا فحص إعدادات، وليس اختبار دفع حقيقي أو تحققاً قانونياً. لا تغيّر مفاتيح التفعيل قبل اعتماد الشروط واختبار دورة الدفع والسحب والتسليم.</p>'+formHTML);
 }
 
-function humanityCampaignPrice(startUTC,now=Date.now()){
- const durationDays=30,dayMs=86400000;
- const base={currency:"USDT",network:"TRC20",durationDays,firstDayUSDT:1,lastDayUSDT:30,paymentEnabled:false};
- if(typeof startUTC!=="string"||!/^\d{4}-\d{2}-\d{2}T00:00:00Z$/.test(startUTC)||!Number.isFinite(now))return {...base,state:"unscheduled",startUTC:null,endUTC:null,day:null,priceUSDT:null,nextChangeUTC:null};
- const start=Date.parse(startUTC);
- if(!Number.isFinite(start)||new Date(start).toISOString()!==startUTC.replace("Z",".000Z"))return {...base,state:"unscheduled",startUTC:null,endUTC:null,day:null,priceUSDT:null,nextChangeUTC:null};
- const end=start+durationDays*dayMs,dates={startUTC,endUTC:new Date(end).toISOString()};
- if(now<start)return {...base,...dates,state:"upcoming",day:null,priceUSDT:null,nextChangeUTC:startUTC};
- if(now>=end)return {...base,...dates,state:"ended",day:null,priceUSDT:null,nextChangeUTC:null};
- const day=1+Math.floor((now-start)/dayMs);
- return {...base,...dates,state:"scheduled-preview",day,priceUSDT:day,amountMicrousd:day*1000000,nextChangeUTC:new Date(start+day*dayMs).toISOString()};
-}
 function humanityCampaignInfo(request,env){
  if(new URL(request.url).hostname!==officialHost)return humanityRegistrationJSON({error:"official-domain-required"},403);
  if(!["GET","HEAD"].includes(request.method))return humanityRegistrationJSON({error:"method-not-allowed"},405);
@@ -2027,7 +2166,7 @@ function humanityCampaignInfo(request,env){
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async scheduled(controller,env,ctx){
-    ctx.waitUntil((async()=>{try{await humanityReconcileOne(env)}catch{};try{if(humanityFulfillmentApproved(env))await humanityFulfillNext(env)}catch{}})());
+    ctx.waitUntil((async()=>{try{await humanityReconcileOne(env)}catch{};try{if(humanityFulfillmentApproved(env))await humanityFulfillNext(env)}catch{};try{if(humanityDirectFulfillmentApproved(env))await humanityDirectFulfillNext(env)}catch{}})());
   },
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
@@ -2064,10 +2203,13 @@ export default {
     if (path === "/register") return humanityRegistrationWeb(request,env);
     if (path === "/register/start") return humanityRegistrationWeb(request,env,"start");
     if (path === "/register/verify") return humanityRegistrationWeb(request,env,"verify");
+    if (path === "/api/direct-checkout/create") return handleHumanityDirectCheckout(request,env,"create");
+    if (path === "/api/direct-checkout/confirm") return handleHumanityDirectCheckout(request,env,"confirm");
+    if (path === "/api/direct-checkout/status") return handleHumanityDirectCheckout(request,env,"status");
     if (path === "/api/commercial-checkout/create") return handleHumanityCommercialCheckout(request,env,"create");
     if (path === "/api/commercial-checkout/status") return handleHumanityCommercialCheckout(request,env,"status");
-    if (path === "/api/commercial-registration/start") return handleHumanityCommercialRegistration(request,env,"start");
-    if (path === "/api/commercial-registration/verify") return handleHumanityCommercialRegistration(request,env,"verify");
+    if (path === "/api/commercial-registration/start") return humanityDirectRegistrationApproved(env)?handleHumanityDirectRegistration(request,env,"start"):handleHumanityCommercialRegistration(request,env,"start");
+    if (path === "/api/commercial-registration/verify") return humanityDirectRegistrationApproved(env)?handleHumanityDirectRegistration(request,env,"verify"):handleHumanityCommercialRegistration(request,env,"verify");
     if (path === "/wallet-pilot.js" && request.method==="GET" && new URL(request.url).hostname===officialHost) return new Response(walletPilotJS,{headers:{"Content-Type":"application/javascript; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     if (path === "/api/status" && ["GET", "HEAD"].includes(request.method)) {
       let databaseReady = false;
