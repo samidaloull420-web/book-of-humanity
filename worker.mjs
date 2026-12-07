@@ -1646,7 +1646,7 @@ function humanityCommercialPreview(request){
 // Isolated future commercial registration backend. Disabled until explicit approval.
 // No invoices, payment collection or publication are possible in this module.
 function humanityRegistrationApproved(env){
- return env.HUMANITY_REGISTRATION_OPEN==="approved-registration-only"&&/^[a-zA-Z0-9._-]{1,64}$/.test(String(env.HUMANITY_TERMS_VERSION||""))&&String(env.HUMANITY_REGISTRATION_SECRET||"").length>=32;
+ return env.HUMANITY_REGISTRATION_OPEN==="approved-registration-only"&&/^[a-zA-Z0-9._-]{1,64}$/.test(String(env.HUMANITY_TERMS_VERSION||""))&&String(env.HUMANITY_REGISTRATION_SECRET||"").length>=32&&[env.HUMANITY_FINAL_TERMS_AR,env.HUMANITY_FINAL_TERMS_EN].every(v=>typeof v==="string"&&v.trim().length>=300&&v.length<=24000);
 }
 function humanityRegistrationJSON(body,status=200,cookie=""){
  const headers=new Headers({"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Robots-Tag":"noindex, nofollow"});
@@ -1714,6 +1714,55 @@ async function handleHumanityCommercialRegistration(request,env,action){
  }catch{return reply({error:"registration-unavailable"},503)}
 }
 
+
+// Server-rendered registration flow using the commercial registration backend.
+// It is deliberately inaccessible until final bilingual terms and launch approval are configured.
+function humanityRegistrationUI(env,lang,step="start",message="",status=200,draftId="",cookie=""){
+ const ar=lang==="ar",t=(en,a)=>esc(ar?a:en),terms=String(env.HUMANITY_TERMS_VERSION||"");
+ const hidden='<input type="hidden" name="lang" value="'+lang+'">';
+ const textTerms=ar?env.HUMANITY_FINAL_TERMS_AR:env.HUMANITY_FINAL_TERMS_EN;
+ const error=message?'<p class="notice" role="alert">'+esc(message)+'</p>':"";
+ let body="";
+ if(step==="verified"){
+  body='<h1>'+t("Email verified","تم تأكيد البريد الإلكتروني")+'</h1><p>'+t("Your registration draft was saved. No invoice has been issued, and no payment has been taken.","تم حفظ مسودة تسجيلك. لم تصدر فاتورة ولم يُحصّل أي مبلغ.")+'</p><p>'+t("Reference","رقم المرجع")+': <b dir="ltr">'+esc(uuidFormat.test(draftId)?draftId:"")+'</b></p><p>'+t("Checkout is still closed. Do not transfer funds.","الدفع لا يزال مغلقاً. لا تحول أي أموال.")+'</p>';
+ }else if(step==="verify"){
+  body='<h1>'+t("Verify your email","تحقق من بريدك")+'</h1><p>'+t("Enter the eight-digit code sent to your email. It expires after 15 minutes. Do not share it with anyone.","أدخل الرمز المكون من ثمانية أرقام المرسل إلى بريدك. تنتهي صلاحيته بعد 15 دقيقة. لا تشاركه مع أحد.")+'</p>'+error+'<form method="post" action="/register/verify?lang='+lang+'">'+hidden+'<label>'+t("Verification code","رمز التحقق")+'<input type="text" name="code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="one-time-code" dir="ltr" required></label>'+checkoutChallenge("commercial_verify")+'<button>'+t("Confirm email","تأكيد البريد")+'</button></form>';
+ }else{
+  body='<h1>'+t("Create your personal page","أنشئ صفحتك الشخصية")+'</h1><p>'+t("Proposed price: 10 USDT on TRC20. Registration only; payment is not available.","السعر المخطط: 10 USDT على TRC20. التسجيل فقط؛ الدفع غير متاح.")+'</p>'+error+'<form method="post" action="/register/start?lang='+lang+'">'+hidden+'<input type="hidden" name="terms_version" value="'+esc(terms)+'"><label>'+t("Display name","اسم العرض")+'<input name="name" maxlength="100" required></label><label>'+t("Country","الدولة")+'<input name="country" maxlength="80" required></label><label>'+t("Message to humanity (up to 500 characters)","رسالتك إلى البشرية (حتى 500 حرف)")+'<textarea name="message" maxlength="500" rows="5" required></textarea></label><label>'+t("Email (not for publication)","البريد الإلكتروني (ليس للنشر)")+'<input name="email" type="email" maxlength="254" autocomplete="email" dir="ltr" required></label><details><summary>'+t("Purchase, publication and privacy terms","شروط الشراء والنشر والخصوصية")+' · '+esc(terms)+'</summary><article>'+esc(textTerms)+'</article></details><label class="check"><input name="publication" value="yes" type="checkbox" required>'+t("I have the right to submit this content and agree to publication under the stated terms.","أملك حق تقديم هذا المحتوى وأوافق على نشره وفق الشروط المبينة.")+'</label><label class="check"><input name="terms" value="yes" type="checkbox" required>'+t("I have read and accept the stated terms and privacy policy.","قرأت الشروط وسياسة الخصوصية المبينة وأوافق عليها.")+'</label>'+checkoutChallenge("commercial_start")+'<button>'+t("Send verification code","إرسال رمز التحقق")+'</button></form>';
+ }
+ const html='<!doctype html><html lang="'+lang+'" dir="'+(ar?"rtl":"ltr")+'"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>'+t("Registration","التسجيل")+' | The Book of Humanity</title><style>*{box-sizing:border-box}body{margin:0;background:#10151e;color:#f8f1e0;font:16px/1.7 system-ui,sans-serif}main{max-width:680px;margin:auto;padding:22px}h1,a{color:#e5ca91}label{display:block;margin:14px 0}input:not([type=checkbox]),textarea{display:block;width:100%;background:#1c2533;color:white;border:1px solid #667487;border-radius:8px;padding:12px;font:inherit}button{background:#e5ca91;color:#10151e;width:100%;border:0;border-radius:8px;padding:14px;margin-top:14px;font:700 16px system-ui;cursor:pointer}.check{display:flex;align-items:flex-start;gap:10px}.check input{flex:none;margin-top:8px}details,.notice{border:1px solid #a88b56;border-radius:8px;padding:12px}article{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}b{overflow-wrap:anywhere}.cf-turnstile{margin-top:15px}</style></head><body><main><small dir="ltr">THE BOOK OF HUMANITY · FOUNDING EDITION</small><nav><a href="/">'+t("Home","الرئيسية")+'</a> · <a href="/register?lang='+lang+'">'+t("Start again","بدء التسجيل من جديد")+'</a></nav>'+body+'</main></body></html>';
+ const headers=new Headers({"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY","Referrer-Policy":"same-origin","X-Robots-Tag":"noindex, nofollow","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; script-src https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"});
+ if(cookie)headers.set("Set-Cookie",cookie);
+ return new Response(html,{status,headers});
+}
+async function humanityRegistrationWeb(request,env,action=""){
+ const url=new URL(request.url),lang=url.searchParams.get("lang")==="ar"?"ar":"en",ar=lang==="ar";
+ if(url.hostname!==officialHost)return new Response("Official domain required",{status:403});
+ if(!humanityRegistrationApproved(env)){
+  if(action)return humanityRegistrationJSON({error:"registration-closed"},503);
+  return humanityCommercialPreview(request);
+ }
+ if(!action){
+  if(!["GET","HEAD"].includes(request.method))return humanityRegistrationJSON({error:"method-not-allowed"},405);
+  const response=humanityRegistrationUI(env,lang);
+  return request.method==="HEAD"?new Response(null,{headers:response.headers,status:response.status}):response;
+ }
+ if(request.method!=="POST")return humanityRegistrationJSON({error:"method-not-allowed"},405);
+ const result=await handleHumanityCommercialRegistration(request,env,action),data=await result.json();
+ if(result.ok&&data.status==="verification-required")return humanityRegistrationUI(env,lang,"verify","",200,"",result.headers.get("Set-Cookie")||"");
+ if(result.ok&&data.status==="verified-awaiting-checkout")return humanityRegistrationUI(env,lang,"verified","",200,data.draft_id);
+ const messages={
+ "invalid-fields-or-consent":["Please review the fields and consent boxes.","راجع الحقول وخانات الموافقة."],
+ "rate-limit":["Too many requests. Try again later.","طلبات كثيرة. أعد المحاولة لاحقاً."],
+ "challenge":["Security verification failed. Please try again.","تعذر التحقق الأمني. حاول مجدداً."],
+ "verification-failed":["Incorrect or expired code. Check your email, or start again.","الرمز غير صحيح أو منتهي الصلاحية. افحص بريدك أو ابدأ من جديد."],
+ "email-unconfirmed":["Email delivery was not confirmed. Do not repeat requests rapidly.","لم يتأكد إرسال البريد. لا تكرر الطلبات بسرعة."],
+ "invalid-verification":["Invalid verification session or code. Start again if needed.","جلسة التحقق أو الرمز غير صالح. ابدأ من جديد عند الحاجة."]
+ };
+ const m=messages[data.error]||["Registration is temporarily unavailable.","التسجيل غير متاح مؤقتاً."];
+ return humanityRegistrationUI(env,lang,action==="verify"?"verify":"start",m[ar?1:0],result.status);
+}
+
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async fetch(request, env) {
@@ -1743,7 +1792,9 @@ export default {
     if (path === "/gateway-readiness") return handleNPReadiness(request,env);
     if (path === "/gateway-order-pilot") return handleNPOwnerOrder(request,env);
     if (path === npIPNPath) return handleNPIPN(request,env);
-    if (path === "/register") return humanityCommercialPreview(request);
+    if (path === "/register") return humanityRegistrationWeb(request,env);
+    if (path === "/register/start") return humanityRegistrationWeb(request,env,"start");
+    if (path === "/register/verify") return humanityRegistrationWeb(request,env,"verify");
     if (path === "/api/commercial-registration/start") return handleHumanityCommercialRegistration(request,env,"start");
     if (path === "/api/commercial-registration/verify") return handleHumanityCommercialRegistration(request,env,"verify");
     if (path === "/wallet-pilot.js" && request.method==="GET" && new URL(request.url).hostname===officialHost) return new Response(walletPilotJS,{headers:{"Content-Type":"application/javascript; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
@@ -1754,7 +1805,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.45", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.46", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
