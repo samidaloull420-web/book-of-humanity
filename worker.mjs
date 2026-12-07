@@ -1,5 +1,5 @@
 import { matchDedicatedReceipt } from "./dedicated-payments.mjs";
-import { keccak256, toUtf8Bytes, recoverAddress, SigningKey, getBytes, encodeBase58, decodeBase58, toBeHex } from "ethers";
+import { keccak256, toUtf8Bytes, recoverAddress, SigningKey, getBytes, encodeBase58, decodeBase58, toBeHex, HDNodeWallet, HDNodeVoidWallet } from "ethers";
 async function tokenMatches(input, expected) {
   const encoder = new TextEncoder();
   const [a,b] = await Promise.all([input,expected].map(v=>crypto.subtle.digest("SHA-256",encoder.encode(v))));
@@ -977,6 +977,71 @@ async function handleDedicatedDemo(request,env){
  }catch{if(created)try{await cleanup()}catch{}return dedicatedDemoForm(id,"تعذر إكمال اختبار الفواتير. راجع سجل الخادم.",503)}
 }
 
+
+// Watch-only derivation: no private production keys or seed accepted by this endpoint.
+// All test addresses derive from a publicly known fixture and MUST NOT receive money.
+function watchOnlyTronNode(xpub){
+ if(typeof xpub!=="string"||!/^xpub[1-9A-HJ-NP-Za-km-z]{107}$/.test(xpub))throw new Error("public-branch-required");
+ const node=HDNodeWallet.fromExtendedKey(xpub);
+ if(!(node instanceof HDNodeVoidWallet)||node.depth!==4||node.index!==0)throw new Error("expected-external-branch");
+ return node;
+}
+async function deriveWatchOnlyTron(node,index){
+ if(!(node instanceof HDNodeVoidWallet)||!Number.isSafeInteger(index)||index<0||index>=0x80000000)throw new Error("invalid-public-index");
+ const child=node.deriveChild(index),hex=child.address.slice(2).toLowerCase();
+ return {index,hex,address:await base58TronAddress(hex)};
+}
+function addressDemoForm(message="",status=200){
+ return pilotPage('<h2>اختبار توليد عناوين الفواتير</h2><p>اختبار بمفتاح عام من بيانات اصطناعية معلومة. لا تدخل كلمات استرداد أو مفاتيح خاصة. لا توجد عناوين معروضة للدفع.</p><p>'+esc(message)+'</p><form method="post" action="/address-source-test">'+ownerField+'<button>تشغيل اختبار توليد العناوين</button></form>',status);
+}
+async function handleAddressDemo(request,env){
+ const url=new URL(request.url);
+ if(url.hostname!==officialHost)return new Response("Use the official domain",{status:403});
+ if(request.method==="GET")return addressDemoForm();
+ if(request.method!=="POST")return addressDemoForm("طريقة غير مسموحة.",405);
+ const origin=request.headers.get("Origin"),site=request.headers.get("Sec-Fetch-Site");
+ if(site==="cross-site"||(origin!==url.origin&&!((origin===null||origin==="null")&&site==="same-origin")))return addressDemoForm("افتح الصفحة مباشرة في المتصفح.",403);
+ if(!env.DB||!env.MAIL_TEST_TOKEN||env.MAIL_TEST_TOKEN.length<24)return addressDemoForm("إعدادات الاختبار غير مكتملة.",503);
+ const form=await smallForm(request),token=form?.get("token")||"";
+ if(token.length>200||!await tokenMatches(token,env.MAIL_TEST_TOKEN))return addressDemoForm("رمز المالك غير صحيح.",403);
+ const db=env.DB,run=crypto.randomUUID();
+ try{
+  // Public deterministic fixture only. No private material from any actual wallet.
+  const fixture=HDNodeWallet.fromSeed("0x"+"42".repeat(32)).derivePath("m/44'/195'/0'/0");
+  const node=watchOnlyTronNode(fixture.neuter().extendedKey);
+  const indices=[0,1,999,100000,1000000,2147483647];
+  const children=await Promise.all(indices.map(i=>deriveWatchOnlyTron(node,i)));
+  const expected=await Promise.all(indices.map(i=>base58TronAddress(fixture.deriveChild(i).address.slice(2).toLowerCase())));
+  const rejects=fn=>{try{fn();return false}catch{return true}};
+  const rejectsAsync=async fn=>{try{await fn();return false}catch{return true}};
+  const checks=[
+    ["قبول المفتاح العام فقط",node instanceof HDNodeVoidWallet&&!("privateKey" in node)],
+    ["رفض المفتاح الخاص الممتد",rejects(()=>watchOnlyTronNode(fixture.extendedKey))],
+    ["رفض مفتاح عام من مستوى اشتقاق غير صحيح",rejects(()=>watchOnlyTronNode(fixture.deriveChild(0).neuter().extendedKey))],
+    ["مطابقة العناوين المشتقة علناً مع اشتقاق المفتاح التجريبي",children.every((v,i)=>v.address===expected[i])],
+    ["صحة ترميز عناوين TRON", (await Promise.all(children.map(v=>validClaimedTronAddress(v.address)))).every(Boolean)],
+    ["عناوين مختلفة للمؤشرات المختبرة",new Set(children.map(x=>x.address)).size===indices.length],
+    ["إمكانية اشتقاق عنوان عند المؤشر المليون",children[4].index===1000000&&children[4].address===expected[4]],
+    ["رفض المؤشرات المحمية أو السالبة",await rejectsAsync(()=>deriveWatchOnlyTron(node,2147483648))&&await rejectsAsync(()=>deriveWatchOnlyTron(node,-1))]
+  ];
+  await db.prepare("CREATE TABLE IF NOT EXISTS address_demo_allocations (slot INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL,invoice_ref TEXT NOT NULL UNIQUE,address_hex TEXT UNIQUE,mode TEXT NOT NULL CHECK(mode='test'))").run();
+  const reserve=ref=>db.prepare("INSERT OR IGNORE INTO address_demo_allocations(run_id,invoice_ref,mode) VALUES(?,?,'test')").bind(run,ref).run();
+  const refs=[run+"-A",run+"-B",run+"-C"];
+  await Promise.all([reserve(refs[0]),reserve(refs[0]),reserve(refs[1]),reserve(refs[2])]);
+  const rows=(await db.prepare("SELECT slot,invoice_ref FROM address_demo_allocations WHERE run_id=? ORDER BY slot").bind(run).all()).results;
+  checks.push(["منع تخصيص مؤشرين للفاتورة نفسها أثناء التزامن",rows.length===3&&new Set(rows.map(x=>x.slot)).size===3]);
+  for(const row of rows){
+   const child=await deriveWatchOnlyTron(node,row.slot);
+   await db.prepare("UPDATE address_demo_allocations SET address_hex=? WHERE slot=? AND run_id=? AND mode='test' AND address_hex IS NULL").bind(child.hex,row.slot,run).run();
+  }
+  const stored=(await db.prepare("SELECT slot,address_hex FROM address_demo_allocations WHERE run_id=?").bind(run).all()).results;
+  checks.push(["حفظ عنوان مستقل واستعادته من المؤشر",stored.length===3&&new Set(stored.map(x=>x.address_hex)).size===3&&(await Promise.all(stored.map(async x=>(await deriveWatchOnlyTron(node,x.slot)).hex===x.address_hex))).every(Boolean)]);
+  await db.prepare("DELETE FROM address_demo_allocations WHERE run_id=?").bind(run).run();
+  const count=checks.filter(x=>x[1]).length;
+  return pilotPage('<h2>نتيجة اختبار توليد العناوين: '+count+' / '+checks.length+'</h2><ul>'+checks.map(([label,ok])=>'<li>'+(ok?'✓ ':'✗ ')+esc(label)+'</li>').join("")+'</ul><p>تم اختبار مؤشرات متباعدة حتى المليون وما بعده، وليس توليد مليون عنوان فعلياً. جميع العناوين من بيانات اختبار معلومة ولم تُعرض. لم يتم إنشاء محفظة إنتاج أو استلام أموال. يلزم مصدر مفاتيح مستقل آمن وإثبات القدرة على الاستعادة والتجميع ودفع رسوم الشبكة قبل البيع.</p>',count===checks.length?200:500);
+ }catch{try{await db.prepare("DELETE FROM address_demo_allocations WHERE run_id=?").bind(run).run()}catch{}return addressDemoForm("تعذر إكمال اختبار العناوين. راجع سجل الخادم.",503)}
+}
+
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async fetch(request, env) {
@@ -997,6 +1062,7 @@ export default {
     if (path === "/draft-wallet-pilot") return handleDraftWallet(request,env);
     if (path === "/universal-pay-test") return handleUniversalPay(request,env);
     if (path === "/dedicated-pay-test") return handleDedicatedDemo(request,env);
+    if (path === "/address-source-test") return handleAddressDemo(request,env);
     if (path === "/register") return new Response("Registration is not open. No payments are accepted.",{status:503,headers:{"Cache-Control":"no-store","Content-Type":"text/plain; charset=utf-8"}});
     if (path === "/wallet-pilot.js" && request.method==="GET" && new URL(request.url).hostname===officialHost) return new Response(walletPilotJS,{headers:{"Content-Type":"application/javascript; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     if (path === "/api/status" && ["GET", "HEAD"].includes(request.method)) {
@@ -1006,7 +1072,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.25", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.26", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
