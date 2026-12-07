@@ -1291,7 +1291,7 @@ async function handleNPReadiness(request,env){
  try{
   if(key){
    const query=new URLSearchParams({currency_from:"usdttrc20",currency_to:"usdttrc20",is_fixed_rate:"false",is_fee_paid_by_user:"false"});
-   const res=await fetch("https://api.nowpayments.io/v1/min-amount?"+query,{headers:{Accept:"application/json","x-api-key":key},redirect:"error",signal:AbortSignal.timeout(10000)});
+   const res=await fetch("https://api.nowpayments.io/v1/min-amount?"+query,{headers:{Accept:"application/json","x-api-key":key},redirect:"manual",signal:AbortSignal.timeout(10000)});
    service="HTTP "+res.status;
    if(res.ok){const value=(await res.json()).min_amount;if(typeof value==="number"&&Number.isFinite(value)&&value>0)minimum=String(value)+" USDT"}
   }
@@ -1433,7 +1433,7 @@ async function npOwnerPDFDispatch(env,row){
  if(Number(claim.meta?.changes)!==1)return "already-claimed-or-held";
  let state="unknown",providerId=null;
  try{
-  const res=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":"humanity-owner-paid-pilot-"+row.payment_id},redirect:"error",signal:AbortSignal.timeout(10000),body:JSON.stringify({from:sender,to:[env.MAIL_TEST_TO],subject:"The Book of Humanity - Owner paid pilot documents",text:"Private integration-test document: certificate, personal page and cover. Not for publication. This email is triggered by a matching payment status verified directly with the payment provider; it is not a commercial receipt.",attachments:[{filename:"Humanity-TEST-personal-bundle-"+lang+".pdf",content:pdf.content}]})});
+  const res=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":"humanity-owner-paid-pilot-"+row.payment_id},redirect:"manual",signal:AbortSignal.timeout(10000),body:JSON.stringify({from:sender,to:[env.MAIL_TEST_TO],subject:"The Book of Humanity - Owner paid pilot documents",text:"Private integration-test document: certificate, personal page and cover. Not for publication. This email is triggered by a matching payment status verified directly with the payment provider; it is not a commercial receipt.",attachments:[{filename:"Humanity-TEST-personal-bundle-"+lang+".pdf",content:pdf.content}]})});
   let body=null;try{body=await res.json()}catch{}
   if(res.ok&&typeof body?.id==="string"&&/^[a-zA-Z0-9-]{1,100}$/.test(body.id)){state="accepted";providerId=body.id}
   else if(res.status>=400&&res.status<500&&res.status!==408&&res.status!==429)state="review";
@@ -1535,7 +1535,7 @@ async function handleHumanityPDFRenderTest(request,env){
   if(Number(sendClaim.meta?.changes)!==1)return humanityPDFRenderForm(env,"لم يتأكد حجز الإرسال.",409);
   let state="unknown",providerId=null;
   try{
-   const res=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":id},redirect:"error",signal:AbortSignal.timeout(10000),body:JSON.stringify({from:sender,to:[env.MAIL_TEST_TO],subject:"The Book of Humanity - A4 "+lang.toUpperCase()+" design PDF samples",text:"One PDF containing three private design samples (certificate, personal page, cover). Synthetic data only. Not a purchase or final publication. Please inspect layout and language rendering.",attachments})});
+   const res=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":id},redirect:"manual",signal:AbortSignal.timeout(10000),body:JSON.stringify({from:sender,to:[env.MAIL_TEST_TO],subject:"The Book of Humanity - A4 "+lang.toUpperCase()+" design PDF samples",text:"One PDF containing three private design samples (certificate, personal page, cover). Synthetic data only. Not a purchase or final publication. Please inspect layout and language rendering.",attachments})});
    let data=null;try{data=await res.json()}catch{}
    if(res.ok&&typeof data?.id==="string"&&/^[a-zA-Z0-9-]{1,100}$/.test(data.id)){state="accepted";providerId=data.id}
    else if(res.status>=400&&res.status<500&&res.status!==408&&res.status!==429)state="review";
@@ -1598,7 +1598,7 @@ async function humanityPersonalMailTest(env,lang,draft){
   if(Number(send.meta?.changes)!==1)return answer("تعذر حجز الإرسال.",409);
   let state="unknown",diagnostic="network-error",providerId=null;
   try{
-   const res=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":id},redirect:"error",signal:AbortSignal.timeout(20000),body:JSON.stringify({from:sender,to:[env.MAIL_TEST_TO],subject:"The Book of Humanity - Private personalized PDF test",text:"Owner-only personalized registration document test. No purchase, payment or publication. The attached PDF contains a certificate, personal page and cover.",attachments:[{filename:"Humanity-TEST-personal-"+lang+".pdf",content:pdf.content}]})});
+   const res=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":id},redirect:"manual",signal:AbortSignal.timeout(20000),body:JSON.stringify({from:sender,to:[env.MAIL_TEST_TO],subject:"The Book of Humanity - Private personalized PDF test",text:"Owner-only personalized registration document test. No purchase, payment or publication. The attached PDF contains a certificate, personal page and cover.",attachments:[{filename:"Humanity-TEST-personal-"+lang+".pdf",content:pdf.content}]})});
    diagnostic="HTTP "+res.status;
    let data=null;try{data=await res.json()}catch{diagnostic+=" invalid-response"}
    if(res.ok&&typeof data?.id==="string"&&/^[a-zA-Z0-9-]{1,100}$/.test(data.id)){state="accepted";providerId=data.id}
@@ -1648,7 +1648,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.41", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.42", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
