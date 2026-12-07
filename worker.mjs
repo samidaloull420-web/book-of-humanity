@@ -268,6 +268,76 @@ async function handleDeliveryTest(request,env){
   }catch{return deliveryForm("تعذر إكمال دورة التسليم التجريبية. راجع سجل الخادم.",503)}
 }
 
+
+// Minimal print PDF rehearsal, deliberately ASCII only. Final multilingual typesetting is not enabled.
+function demoPDF(row,kind){
+  const values=[row.name,row.country,row.message,row.order_ref].map(x=>String(x||""));
+  if(values.some(x=>/[^\x20-\x7e\r\n\t]/.test(x)))throw new Error("multilingual-renderer-required");
+  const [name,country,message,ref]=values.map(x=>x.replace(/[\r\n\t]+/g," ").trim());
+  const q=x=>"("+String(x).replace(/([\\()])/g,"\\$1")+")";
+  const ops=["0.98 0.96 0.91 rg 0 0 595 842 re f","0.57 0.43 0.23 RG 1.5 w 28 28 539 786 re S","0.57 0.43 0.23 RG 0.5 w 34 34 527 774 re S"];
+  const line=(x,y,size,value,font="F1")=>ops.push("BT /"+font+" "+size+" Tf 0.12 0.15 0.19 rg 1 0 0 1 "+x+" "+y+" Tm "+q(value)+" Tj ET");
+  const wrap=(str,max)=>{const lines=[];let cur="";for(const word of str.split(/\s+/)){const chunks=word.match(new RegExp(".{1,"+max+"}","g"))||[];for(const part of chunks){if(cur&&cur.length+1+part.length>max){lines.push(cur);cur=""}cur+=(cur?" ":"")+part}}if(cur)lines.push(cur);return lines};
+  line(50,760,19,"THE BOOK OF HUMANITY","F2");
+  line(50,733,12,"FOUNDING EDITION 2026-2027");
+  ops.push("0.57 0.43 0.23 RG 1 w 50 710 m 545 710 l S");
+  line(50,667,23,kind==="certificate"?"Certificate of Participation":"A Message to Humanity","F2");
+  line(50,637,12,"DEMONSTRATION ONLY - NOT FOR PUBLICATION");
+  let y=582;
+  for(const v of wrap(name,28)){line(50,y,23,v,"F2");y-=31}
+  y-=8;
+  for(const v of wrap(country,48)){line(50,y,15,v);y-=21}
+  y-=28;
+  const words=kind==="certificate"?"This sample acknowledges participation in the Book of Humanity. No purchase or payment has been made.":message;
+  for(const v of wrap(words,58)){if(y<125)throw new Error("layout-overflow");line(50,y,13,v);y-=19}
+  line(50,105,10,"DEMO ORDER: "+ref);
+  line(50,76,11,"One humanity. One hope. One future.","F2");
+  const stream=ops.join("\n")+"\n";
+  const objects=[
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>",
+    "<< /Length "+stream.length+" >>\nstream\n"+stream+"endstream"
+  ];
+  let pdf="%PDF-1.4\n";const offsets=[0];
+  for(let i=0;i<objects.length;i++){offsets.push(pdf.length);pdf+=(i+1)+" 0 obj\n"+objects[i]+"\nendobj\n"}
+  const xref=pdf.length;
+  pdf+="xref\n0 "+offsets.length+"\n0000000000 65535 f \n"+offsets.slice(1).map(n=>String(n).padStart(10,"0")+" 00000 n \n").join("")+"trailer\n<< /Size "+offsets.length+" /Root 1 0 R >>\nstartxref\n"+xref+"\n%%EOF\n";
+  return btoa(pdf);
+}
+function pdfTestForm(message="",status=200){
+  return pilotPage('<h2>اختبار إرسال ملفات PDF</h2><p>ملفان تجريبيان قابلان للطباعة A4، باستخدام بيانات طلب المالك السابق باللغة الإنجليزية. لا توجد مدفوعات أو وثائق نهائية.</p><p>'+esc(message)+'</p><form method="post" action="/pdf-test">'+ownerField+'<button>إرسال الشهادة والصفحة PDF</button></form>',status);
+}
+async function handlePDFTest(request,env){
+  const url=new URL(request.url);
+  if(url.hostname!==officialHost)return new Response("Use the official domain",{status:403});
+  if(request.method==="GET")return pdfTestForm();
+  if(request.method!=="POST")return pdfTestForm("طريقة غير مسموحة.",405);
+  const origin=request.headers.get("Origin"),site=request.headers.get("Sec-Fetch-Site");
+  if(site==="cross-site"||(origin!==url.origin&&!((origin===null||origin==="null")&&site==="same-origin")))return pdfTestForm("افتح الصفحة مباشرة في Chrome.",403);
+  if(!env.DB||!env.RESEND_API_KEY||!env.MAIL_TEST_TO||!env.MAIL_TEST_TOKEN||env.MAIL_TEST_TOKEN.length<24)return pdfTestForm("إعدادات الاختبار غير مكتملة.",503);
+  const form=await smallForm(request),token=form?.get("token")||"";
+  if(token.length>200||!await tokenMatches(token,env.MAIL_TEST_TOKEN))return pdfTestForm("رمز المالك غير صحيح.",403);
+  try{
+    const row=await env.DB.prepare("SELECT p.order_ref,p.name,p.email,p.country,p.message FROM checkout_pilot p JOIN delivery_demo_settlements s ON p.order_ref=s.order_ref JOIN delivery_demo_outbox o ON p.order_ref=o.order_ref WHERE p.id=? AND p.state='verified' AND o.state='accepted'").bind(pilotId).first();
+    if(!row||row.email!==env.MAIL_TEST_TO.trim().toLowerCase())return pdfTestForm("لم يوجد طلب تجريبي مكتمل ومطابق.",409);
+    let certificate,page;
+    try{certificate=demoPDF(row,"certificate");page=demoPDF(row,"page")}catch{return pdfTestForm("البيانات لا تلائم محرك PDF التجريبي الإنجليزي. لم يُرسل أي ملف.",422)}
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS pdf_demo_outbox (order_ref TEXT PRIMARY KEY,state TEXT NOT NULL CHECK(state IN ('sending','accepted','provider_error','unknown')),provider_id TEXT)").run();
+    const claim=await env.DB.prepare("INSERT OR IGNORE INTO pdf_demo_outbox(order_ref,state) VALUES(?,'sending')").bind(row.order_ref).run();
+    if(Number(claim.meta?.changes)!==1){const old=await env.DB.prepare("SELECT state FROM pdf_demo_outbox WHERE order_ref=?").bind(row.order_ref).first();return pdfTestForm("سبق طلب إرسال هذه الوثائق. الحالة: "+(old?.state||"unknown")+". راجع البريد؛ لن يتكرر الإرسال.")}
+    let res;
+    try{
+      res=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":"humanity-pdf-demo-"+row.order_ref},body:JSON.stringify({from:sender,to:[env.MAIL_TEST_TO],subject:"The Book of Humanity - Print PDF rehearsal",text:"Attached are two private demonstration PDFs. Not paid or valid for publication. No funds were collected.",attachments:[{filename:"Humanity-DEMO-certificate.pdf",content:certificate},{filename:"Humanity-DEMO-page.pdf",content:page}]}),signal:AbortSignal.timeout(10000)});
+    }catch{await env.DB.prepare("UPDATE pdf_demo_outbox SET state='unknown' WHERE order_ref=?").bind(row.order_ref).run();return pdfTestForm("حالة الإرسال غير مؤكدة. راجع Resend قبل تكرار أي إرسال.",502)}
+    let id=null;try{id=(await res.json()).id||null}catch{}
+    await env.DB.prepare("UPDATE pdf_demo_outbox SET state=?,provider_id=? WHERE order_ref=?").bind(res.ok?"accepted":"provider_error",id,row.order_ref).run();
+    return pilotPage('<h2>'+(res.ok?"تم إنشاء ملفي PDF وقبلت Resend إرسالهما":"تم إنشاء الملفات لكن رفضت Resend الإرسال")+'</h2><p>الشهادة والصفحة الشخصية بصيغة PDF منفصلة، مقاس A4، مع علامة التجربة.</p><p>افحص مرفقات بريد المشروع. هذه ليست الوثائق النهائية متعددة اللغات، ولم يتم تسجيل أي دفع.</p>',res.ok?200:502);
+  }catch{return pdfTestForm("تعذر تشغيل اختبار PDF. راجع سجل الخادم.",503)}
+}
+
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async fetch(request, env) {
@@ -279,6 +349,7 @@ export default {
     if (path === "/payment-test") return handlePaymentTest(request,env);
     if (path === "/tron-live-test") return handleTronLiveTest(request,env);
     if (path === "/delivery-test") return handleDeliveryTest(request,env);
+    if (path === "/pdf-test") return handlePDFTest(request,env);
     if (path === "/api/status" && ["GET", "HEAD"].includes(request.method)) {
       let databaseReady = false;
       try {
@@ -286,7 +357,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.15", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.16", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
