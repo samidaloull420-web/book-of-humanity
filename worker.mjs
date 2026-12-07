@@ -560,6 +560,87 @@ async function handleReceiptBindingTest(request,env){
  }catch{return receiptBindingForm("تعذر إكمال اختبار الربط. راجع سجل الخادم.",503)}
 }
 
+
+// Commerce state machine rehearsal: separate tables, test-only mode enforced in SQL.
+// No real customer data, money, documents or email are written by this route.
+async function commerceDemoSchema(db){
+ await db.batch([
+ db.prepare("CREATE TABLE IF NOT EXISTS commerce_demo_orders (id TEXT PRIMARY KEY, run_id TEXT NOT NULL, sender_hex TEXT NOT NULL, amount INTEGER NOT NULL CHECK(amount=10000000), issued_at INTEGER NOT NULL, expires_at INTEGER NOT NULL CHECK(expires_at>issued_at), status TEXT NOT NULL CHECK(status IN ('awaiting_payment','paid','expired')), mode TEXT NOT NULL CHECK(mode='test'))"),
+ db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS commerce_demo_active_sender ON commerce_demo_orders(run_id,sender_hex) WHERE status='awaiting_payment'"),
+ db.prepare("CREATE TABLE IF NOT EXISTS commerce_demo_payments (txid TEXT PRIMARY KEY, order_id TEXT NOT NULL UNIQUE REFERENCES commerce_demo_orders(id), amount INTEGER NOT NULL CHECK(amount=10000000))"),
+ db.prepare("CREATE TABLE IF NOT EXISTS commerce_demo_entitlements (order_id TEXT PRIMARY KEY REFERENCES commerce_demo_orders(id), certificate_id TEXT NOT NULL UNIQUE, delivery_state TEXT NOT NULL CHECK(delivery_state='pending_test'))")
+ ]);
+}
+async function settleCommerceDemo(db,order,receipt){
+ const expected={txid:receipt?.id,sender:order.sender_hex,amount:order.amount,issuedAt:order.issued_at,expiresAt:order.expires_at};
+ if(evaluateSolidReceipt(receipt,expected)!=="matched")return false;
+ const txid=receipt.id.toLowerCase();
+ // Guard state and invoice fields inside the atomic batch, not only in application memory.
+ const result=await db.batch([
+ db.prepare("INSERT OR IGNORE INTO commerce_demo_payments(txid,order_id,amount) SELECT ?,id,amount FROM commerce_demo_orders WHERE id=? AND mode='test' AND status='awaiting_payment' AND sender_hex=? AND amount=? AND issued_at=? AND expires_at=?").bind(txid,order.id,order.sender_hex,order.amount,order.issued_at,order.expires_at),
+ db.prepare("UPDATE commerce_demo_orders SET status='paid' WHERE id=? AND mode='test' AND status='awaiting_payment' AND EXISTS (SELECT 1 FROM commerce_demo_payments WHERE txid=? AND order_id=? AND amount=commerce_demo_orders.amount)").bind(order.id,txid,order.id),
+ db.prepare("INSERT OR IGNORE INTO commerce_demo_entitlements(order_id,certificate_id,delivery_state) SELECT id,?,'pending_test' FROM commerce_demo_orders WHERE id=? AND mode='test' AND status='paid' AND EXISTS (SELECT 1 FROM commerce_demo_payments WHERE txid=? AND order_id=?)").bind("DEMO-"+order.id,order.id,txid,order.id)
+ ]);
+ return Number(result[0].meta?.changes)===1&&Number(result[1].meta?.changes)===1&&Number(result[2].meta?.changes)===1;
+}
+function commerceDemoForm(message="",status=200){
+ return pilotPage('<h2>اختبار نظام الطلبات التجارية</h2><p>اختبار معزول لطلبات متعددة وتسوية الدفع وإصدار حق التسليم. لا توجد فواتير قابلة للدفع، ولا يُرسل بريد جديد.</p><p>'+esc(message)+'</p><form method="post" action="/commerce-test">'+ownerField+'<button>اختبار دورة الطلبات</button></form>',status);
+}
+async function handleCommerceDemo(request,env){
+ const url=new URL(request.url);
+ if(url.hostname!==officialHost)return new Response("Use the official domain",{status:403});
+ if(request.method==="GET")return commerceDemoForm();
+ if(request.method!=="POST")return commerceDemoForm("طريقة غير مسموحة.",405);
+ const origin=request.headers.get("Origin"),site=request.headers.get("Sec-Fetch-Site");
+ if(site==="cross-site"||(origin!==url.origin&&!((origin===null||origin==="null")&&site==="same-origin")))return commerceDemoForm("افتح الصفحة مباشرة في المتصفح.",403);
+ if(!env.DB||!env.MAIL_TEST_TOKEN||env.MAIL_TEST_TOKEN.length<24)return commerceDemoForm("إعدادات الاختبار غير مكتملة.",503);
+ const form=await smallForm(request),token=form?.get("token")||"";
+ if(token.length>200||!await tokenMatches(token,env.MAIL_TEST_TOKEN))return commerceDemoForm("رمز المالك غير صحيح.",403);
+ const db=env.DB,run=crypto.randomUUID();
+ let created=false;
+ try{
+  const wallet=await db.prepare("SELECT w.sender_hex FROM wallet_proof_demo_v2 w JOIN checkout_pilot p ON p.order_ref=w.order_ref WHERE p.id=? AND p.state='verified' AND w.state='verified'").bind(pilotId).first();
+  if(!wallet||!/^[0-9a-f]{40}$/.test(wallet.sender_hex))return commerceDemoForm("يجب إتمام إثبات ملكية المحفظة أولاً.",409);
+  await commerceDemoSchema(db);created=true;
+  const now=Date.now(),sender=wallet.sender_hex,other=sender==="b".repeat(40)?"c".repeat(40):"b".repeat(40);
+  const a={id:run+"-1",sender_hex:sender,amount:10000000,issued_at:now-1000,expires_at:now+60000};
+  const b={...a,id:run+"-2",sender_hex:other};
+  const c={...a,id:run+"-3"};
+  const insert=o=>db.prepare("INSERT OR IGNORE INTO commerce_demo_orders(id,run_id,sender_hex,amount,issued_at,expires_at,status,mode) VALUES(?,?,?,?,?,?,'awaiting_payment','test')").bind(o.id,run,o.sender_hex,o.amount,o.issued_at,o.expires_at);
+  const starts=await db.batch([insert(a),insert(b),insert(c)]);
+  const tx=await hashCode("DEMO:"+run),topic=x=>"0".repeat(24)+x;
+  const log={address:usdtContractHex,topics:[transferTopic,topic(sender),topic(recipientHex)],data:(10000000n).toString(16).padStart(64,"0")};
+  const receipt={id:tx,blockNumber:1,blockTimeStamp:now,receipt:{result:"SUCCESS"},log:[log]};
+  const checks=[
+    ["إنشاء طلبين مستقلين",Number(starts[0].meta?.changes)===1&&Number(starts[1].meta?.changes)===1],
+    ["منع طلبين متزامنين للمحفظة نفسها داخل التجربة",Number(starts[2].meta?.changes)===0],
+    ["رفض الدفع بمبلغ خاطئ",!await settleCommerceDemo(db,a,{...receipt,log:[{...log,data:"0".repeat(64)}]})],
+    ["رفض مطالبة طلب بمحفظة مختلفة",!await settleCommerceDemo(db,b,receipt)]
+  ];
+  const before=await db.prepare("SELECT COUNT(*) AS n FROM commerce_demo_entitlements WHERE order_id IN (?,?)").bind(a.id,b.id).first();
+  checks.push(["عدم إصدار حقوق تسليم قبل الدفع المطابق",Number(before.n)===0]);
+  const race=await Promise.all([settleCommerceDemo(db,a,receipt),settleCommerceDemo(db,a,receipt)]);
+  checks.push(["طلبان متزامنان لتأكيد الدفع: نجاح مرة واحدة فقط",race.filter(Boolean).length===1]);
+  const first=await db.prepare("SELECT o.status,p.txid,e.certificate_id FROM commerce_demo_orders o JOIN commerce_demo_payments p ON o.id=p.order_id JOIN commerce_demo_entitlements e ON o.id=e.order_id WHERE o.id=?").bind(a.id).first();
+  checks.push(["تسجيل الإيصال وتحديث الحالة وإصدار حق التسليم معاً",first?.status==="paid"&&first.txid===tx&&first.certificate_id==="DEMO-"+a.id]);
+  const later=await insert(c).run();
+  checks.push(["إتاحة طلب جديد بعد انتهاء الطلب النشط السابق",Number(later.meta?.changes)===1]);
+  checks.push(["رفض إعادة استعمال الإيصال نفسه للطلب الجديد",!await settleCommerceDemo(db,c,receipt)]);
+  const counts=await db.prepare("SELECT (SELECT COUNT(*) FROM commerce_demo_payments WHERE order_id IN (?,?,?)) AS payments,(SELECT COUNT(*) FROM commerce_demo_entitlements WHERE order_id IN (?,?,?)) AS entitlements").bind(a.id,b.id,c.id,a.id,b.id,c.id).first();
+  checks.push(["وجود دفعة اصطناعية واحدة وحق تسليم واحد فقط",Number(counts.payments)===1&&Number(counts.entitlements)===1]);
+  await db.batch([
+    db.prepare("DELETE FROM commerce_demo_entitlements WHERE order_id IN (SELECT id FROM commerce_demo_orders WHERE run_id=?)").bind(run),
+    db.prepare("DELETE FROM commerce_demo_payments WHERE order_id IN (SELECT id FROM commerce_demo_orders WHERE run_id=?)").bind(run),
+    db.prepare("DELETE FROM commerce_demo_orders WHERE run_id=?").bind(run)
+  ]);created=false;
+  const count=checks.filter(x=>x[1]).length;
+  return pilotPage('<h2>اختبار دورة الطلبات: '+count+' / '+checks.length+'</h2><ul>'+checks.map(([label,ok])=>'<li>'+(ok?'✓ ':'✗ ')+esc(label)+'</li>').join("")+'</ul><p>تم تنظيف بيانات هذه التجربة. لم يُفتح التسجيل العام، ولم تُنشأ فاتورة حقيقية أو تُسجل إيرادات. هذه البنية التجريبية لا تنفذ التسليم التجاري بعد.</p>',count===checks.length?200:500);
+ }catch{
+  if(created)try{await db.batch([db.prepare("DELETE FROM commerce_demo_entitlements WHERE order_id IN (SELECT id FROM commerce_demo_orders WHERE run_id=?)").bind(run),db.prepare("DELETE FROM commerce_demo_payments WHERE order_id IN (SELECT id FROM commerce_demo_orders WHERE run_id=?)").bind(run),db.prepare("DELETE FROM commerce_demo_orders WHERE run_id=?").bind(run)])}catch{}
+  return commerceDemoForm("تعذر إكمال اختبار الطلبات. راجع سجل الخادم.",503);
+ }
+}
+
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async fetch(request, env) {
@@ -575,6 +656,7 @@ export default {
     if (path === "/wallet-proof-test") return handleWalletProofTest(request,env);
     if (path === "/owner-flow") return handleOwnerFlow(request,env);
     if (path === "/receipt-binding-test") return handleReceiptBindingTest(request,env);
+    if (path === "/commerce-test") return handleCommerceDemo(request,env);
     if (path === "/wallet-pilot.js" && request.method==="GET" && new URL(request.url).hostname===officialHost) return new Response(walletPilotJS,{headers:{"Content-Type":"application/javascript; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     if (path === "/api/status" && ["GET", "HEAD"].includes(request.method)) {
       let databaseReady = false;
@@ -583,7 +665,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.19", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.20", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
