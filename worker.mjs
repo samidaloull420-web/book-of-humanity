@@ -1,3 +1,4 @@
+import { keccak256, toUtf8Bytes, recoverAddress, SigningKey, getBytes, encodeBase58 } from "ethers";
 async function tokenMatches(input, expected) {
   const encoder = new TextEncoder();
   const [a,b] = await Promise.all([input,expected].map(v=>crypto.subtle.digest("SHA-256",encoder.encode(v))));
@@ -338,6 +339,88 @@ async function handlePDFTest(request,env){
   }catch{return pdfTestForm("تعذر تشغيل اختبار PDF. راجع سجل الخادم.",503)}
 }
 
+
+// TIP-191 wallet ownership proof: a signed text message, not a transaction.
+function tronMessageDigest(message){
+  return keccak256(toUtf8Bytes("\x19TRON Signed Message:\n"+toUtf8Bytes(message).length+message));
+}
+function recoverTronSender(message,signature){
+  if(typeof signature!=="string"||!/^0x[0-9a-fA-F]{130}$/.test(signature))return null;
+  try{return recoverAddress(tronMessageDigest(message),signature).slice(2).toLowerCase()}catch{return null}
+}
+function walletChallengeMessage(order,nonce,expires){
+  return "THE BOOK OF HUMANITY\nDomain: https://onehumanitybook.com\nPurpose: TEST wallet ownership only. No transaction or spending authorization.\nOrder: "+order+"\nNetwork: TRON\nCurrency: USDT\nTest amount: 10 USDT\nRecipient: TXbk4xLduGjzcDdqg5iyVkzxrxbbA7hMV1\nNonce: "+nonce+"\nExpires (UTC): "+new Date(expires*1000).toISOString();
+}
+async function base58TronAddress(hex){
+  const payload=getBytes("0x41"+hex),first=await crypto.subtle.digest("SHA-256",payload),second=await crypto.subtle.digest("SHA-256",first);
+  const bytes=new Uint8Array(25);bytes.set(payload);bytes.set(new Uint8Array(second).slice(0,4),21);
+  return encodeBase58(bytes);
+}
+function walletProofForm(message="",status=200){
+  return pilotPage('<h2>اختبار إثبات ملكية المحفظة</h2><p>الاختبار الأول يستخدم مفتاحاً اصطناعياً معروفاً للاختبار فقط، ولا يحتاج إلى فتح محفظتك. لا ترسل كلمات الاسترداد أو المفاتيح الخاصة ولا تحوّل أموالاً.</p><p>'+esc(message)+'</p><form method="post" action="/wallet-proof-test">'+ownerField+'<button name="action" value="selftest">تشغيل اختبار التوقيع الأمني</button><p><button name="action" value="challenge">إنشاء رسالة توقيع لمحفظة خارجية (اختياري)</button></p></form>',status);
+}
+function signatureForm(row,message=""){
+  return pilotPage('<h2>رسالة إثبات الملكية التجريبية</h2><p>وقّع النص التالي حرفياً باستخدام محفظة تدعم TIP-191، لا توقّع معاملة مالية. هذا الاختبار لا يتطلب أي دفع.</p><textarea readonly rows="10" dir="ltr">'+esc(row.message)+'</textarea><p>'+esc(message)+'</p><form method="post" action="/wallet-proof-test">'+ownerField+'<label>التوقيع العام الناتج من المحفظة<textarea name="signature" dir="ltr" rows="3" maxlength="132" required></textarea></label><button name="action" value="verify">التحقق من التوقيع وربط المحفظة بالطلب التجريبي</button></form>');
+}
+async function handleWalletProofTest(request,env){
+ const url=new URL(request.url);
+ if(url.hostname!==officialHost)return new Response("Use the official domain",{status:403});
+ if(request.method==="GET")return walletProofForm();
+ if(request.method!=="POST")return walletProofForm("طريقة غير مسموحة.",405);
+ const origin=request.headers.get("Origin"),site=request.headers.get("Sec-Fetch-Site");
+ if(site==="cross-site"||(origin!==url.origin&&!((origin===null||origin==="null")&&site==="same-origin")))return walletProofForm("افتح الصفحة مباشرة في Chrome.",403);
+ if(!env.DB||!env.MAIL_TEST_TOKEN||env.MAIL_TEST_TOKEN.length<24)return walletProofForm("إعدادات الاختبار غير مكتملة.",503);
+ const form=await smallForm(request),token=form?.get("token")||"";
+ if(token.length>200||!await tokenMatches(token,env.MAIL_TEST_TOKEN))return walletProofForm("رمز المالك غير صحيح.",403);
+ try{
+  const order=await env.DB.prepare("SELECT order_ref,amount_microusd FROM checkout_pilot WHERE id=? AND state='verified'").bind(pilotId).first();
+  if(!order||order.amount_microusd!==10000000)return walletProofForm("لا يوجد طلب تجريبي موثق.",409);
+  const action=form.get("action"),now=Math.floor(Date.now()/1000);
+  if(action==="selftest"){
+   // Public, deliberately insecure test-only scalar 1; never used as a project or customer wallet.
+   const fixtureKey=new SigningKey("0x"+"0".repeat(63)+"1");
+   const expected="7e5f4552091a69125d5dfcb7b8c2659029395bdf";
+   const message=walletChallengeMessage(order.order_ref,crypto.randomUUID(),now+300);
+   const signature=fixtureKey.sign(tronMessageDigest(message)).serialized;
+   const actual=recoverTronSender(message,signature);
+   const altered=message.replace("Test amount: 10","Test amount: 11");
+   const other=walletChallengeMessage(crypto.randomUUID(),crypto.randomUUID(),now+300);
+   const checks=[
+     ["مطابقة عنوان التوقيع التجريبي المعروف",actual===expected],
+     ["رفض تغيير قيمة الطلب",recoverTronSender(altered,signature)!==expected],
+     ["رفض نقل التوقيع إلى طلب آخر",recoverTronSender(other,signature)!==expected],
+     ["رفض توقيع غير مكتمل",recoverTronSender(message,"0x1234")===null],
+     ["مطابقة عنوان محفظة الاستقبال المشفر",await base58TronAddress(recipientHex)==="TXbk4xLduGjzcDdqg5iyVkzxrxbbA7hMV1"]
+   ];
+   const txid="a".repeat(64),topic=a=>"0".repeat(24)+a,time=Date.now();
+   const expectation={txid,sender:actual,amount:10000000,issuedAt:time-1000,expiresAt:time+1000};
+   const log={address:usdtContractHex,topics:[transferTopic,topic(expected),topic(recipientHex)],data:(10000000n).toString(16).padStart(64,"0")};
+   const receipt={id:txid,blockNumber:1,blockTimeStamp:time,receipt:{result:"SUCCESS"},log:[log]};
+   checks.push(["مطابقة مرسل الإيصال الاصطناعي لعنوان التوقيع",evaluateSolidReceipt(receipt,expectation)==="matched"],["رفض إيصال مرسل آخر",evaluateSolidReceipt({...receipt,log:[{...log,topics:[transferTopic,topic("b".repeat(40)),topic(recipientHex)]}]},expectation)==="wrong-sender"]);
+   const count=checks.filter(x=>x[1]).length;
+   return pilotPage('<h2>اختبار إثبات الملكية: '+count+' / '+checks.length+'</h2><ul>'+checks.map(([t,ok])=>'<li>'+(ok?'✓ ':'✗ ')+esc(t)+'</li>').join("")+'</ul><p>لم يتم ربط محفظة حقيقية أو تسجيل دفعة. الاختبار يستخدم توقيعاً اصطناعياً وإيصالاً اصطناعياً.</p>',count===checks.length?200:500);
+  }
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wallet_proof_demo (order_ref TEXT PRIMARY KEY,nonce TEXT NOT NULL,message TEXT NOT NULL,expires_at INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('pending','verified')),sender_hex TEXT,verified_at INTEGER)").run();
+  if(action==="challenge"){
+   const nonce=crypto.randomUUID(),expires=now+600,msg=walletChallengeMessage(order.order_ref,nonce,expires);
+   await env.DB.prepare("INSERT INTO wallet_proof_demo(order_ref,nonce,message,expires_at,state) VALUES(?,?,?,?,'pending') ON CONFLICT(order_ref) DO UPDATE SET nonce=excluded.nonce,message=excluded.message,expires_at=excluded.expires_at WHERE wallet_proof_demo.state='pending' AND wallet_proof_demo.expires_at<?").bind(order.order_ref,nonce,msg,expires,now).run();
+   const row=await env.DB.prepare("SELECT * FROM wallet_proof_demo WHERE order_ref=?").bind(order.order_ref).first();
+   if(row.state==="verified")return walletProofForm("سبق ربط محفظة بهذا الطلب التجريبي.");
+   return signatureForm(row);
+  }
+  if(action==="verify"){
+   const row=await env.DB.prepare("SELECT * FROM wallet_proof_demo WHERE order_ref=?").bind(order.order_ref).first();
+   if(!row||row.state!=="pending"||row.expires_at<now)return walletProofForm("انتهت الرسالة أو سبق استعمالها. أنشئ رسالة جديدة إن أمكن.",409);
+   const senderHex=recoverTronSender(row.message,(form.get("signature")||"").trim());
+   if(!senderHex)return signatureForm(row,"التوقيع غير صالح.");
+   const update=await env.DB.prepare("UPDATE wallet_proof_demo SET state='verified',sender_hex=?,verified_at=? WHERE order_ref=? AND nonce=? AND state='pending' AND expires_at>=?").bind(senderHex,now,order.order_ref,row.nonce,now).run();
+   if(Number(update.meta?.changes)!==1)return walletProofForm("سبق استخدام الرسالة أو انتهت صلاحيتها.",409);
+   return pilotPage('<h2>تم تسجيل عنوان المحفظة المستعاد من التوقيع</h2><p dir="ltr">'+esc(await base58TronAddress(senderHex))+'</p><p>هذا ربط تجريبي فقط، ولم يتم اختبار تحويل فعلي. لا ترسل أموالاً.</p>');
+  }
+  return walletProofForm("طلب غير صالح.",400);
+ }catch{return walletProofForm("تعذر تنفيذ اختبار التوقيع. راجع سجل الخادم.",503)}
+}
+
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async fetch(request, env) {
@@ -350,6 +433,7 @@ export default {
     if (path === "/tron-live-test") return handleTronLiveTest(request,env);
     if (path === "/delivery-test") return handleDeliveryTest(request,env);
     if (path === "/pdf-test") return handlePDFTest(request,env);
+    if (path === "/wallet-proof-test") return handleWalletProofTest(request,env);
     if (path === "/api/status" && ["GET", "HEAD"].includes(request.method)) {
       let databaseReady = false;
       try {
@@ -357,7 +441,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.16", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.17", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
