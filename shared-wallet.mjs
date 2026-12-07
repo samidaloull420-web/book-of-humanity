@@ -29,6 +29,7 @@ export const schema=[
  "CREATE TABLE IF NOT EXISTS shared_wallet_challenges_v3(invoice_id TEXT PRIMARY KEY REFERENCES shared_invoices_v3(id),nonce TEXT NOT NULL UNIQUE,sender_hex TEXT NOT NULL,created_at INTEGER NOT NULL,expires_at INTEGER NOT NULL CHECK(expires_at>created_at))",
  "CREATE TRIGGER IF NOT EXISTS shared_proof_immutable_v3 BEFORE UPDATE ON shared_wallet_proofs_v3 BEGIN SELECT RAISE(ABORT,'immutable proof'); END",
  "CREATE TRIGGER IF NOT EXISTS shared_proof_no_delete_v3 BEFORE DELETE ON shared_wallet_proofs_v3 BEGIN SELECT RAISE(ABORT,'retain proof'); END",
+ "CREATE TABLE IF NOT EXISTS shared_exchange_claims_v3(invoice_id TEXT NOT NULL REFERENCES shared_invoices_v3(id),txid TEXT NOT NULL,provider TEXT NOT NULL,withdrawal_ref TEXT NOT NULL,submitted_at INTEGER NOT NULL,state TEXT NOT NULL DEFAULT 'review' CHECK(state IN ('review','rejected')),PRIMARY KEY(invoice_id,txid),UNIQUE(provider,withdrawal_ref))",
  "CREATE TRIGGER IF NOT EXISTS shared_quote_immutable_v3 BEFORE UPDATE OF id,campaign_start,day,precision,ordinal,amount,issued_at,expires_at ON shared_invoices_v3 BEGIN SELECT RAISE(ABORT,'immutable reservation'); END",
  "CREATE TRIGGER IF NOT EXISTS shared_quote_no_delete_v3 BEFORE DELETE ON shared_invoices_v3 BEGIN SELECT RAISE(ABORT,'never reuse amounts'); END",
  "CREATE TRIGGER IF NOT EXISTS shared_event_immutable_v3 BEFORE UPDATE ON shared_events_v3 BEGIN SELECT RAISE(ABORT,'immutable event'); END",
@@ -115,4 +116,15 @@ export async function recordSharedEvent(db,e,now=Date.now()){
  db.prepare("UPDATE shared_invoices_v3 SET state='review' WHERE id=(SELECT invoice_id FROM shared_events_v3 WHERE event_id=? AND disposition IN ('candidate','review')) AND state='waiting'").bind(e.event_id),
  db.prepare("UPDATE shared_delivery_v3 SET state=CASE WHEN state IN ('pending','rendering') THEN 'hold' ELSE 'review' END WHERE invoice_id=(SELECT invoice_id FROM shared_events_v3 WHERE event_id=? AND disposition IN ('candidate','review')) AND state NOT IN ('hold','review')").bind(e.event_id)]);
  return (await db.prepare("SELECT disposition FROM shared_events_v3 WHERE event_id=?").bind(e.event_id).first()).disposition;
+}
+
+// An authenticated customer can provide an exchange withdrawal reference for review.
+// This does not prove ownership, authorize delivery, or make the transaction refundable.
+// No API credentials, screenshots, or identity documents are stored here.
+export async function submitExchangeClaim(db,{invoiceId,txid,provider,withdrawalRef,now=Date.now()}){
+ if(!uuid.test(invoiceId||"")||!hex(txid,64)||typeof provider!=="string"||!/^[a-z0-9][a-z0-9 ._-]{1,39}$/i.test(provider)||typeof withdrawalRef!=="string"||!/^[a-z0-9._:-]{3,128}$/i.test(withdrawalRef)||!Number.isSafeInteger(now))throw Error("invalid claim");
+ provider=provider.trim().toLowerCase();txid=txid.toLowerCase();
+ const result=await db.prepare("INSERT OR IGNORE INTO shared_exchange_claims_v3(invoice_id,txid,provider,withdrawal_ref,submitted_at) SELECT id,?,?,?,? FROM shared_invoices_v3 WHERE id=? AND state IN ('waiting','review')").bind(txid,provider,withdrawalRef,now,invoiceId).run();
+ const stored=await db.prepare("SELECT state FROM shared_exchange_claims_v3 WHERE invoice_id=? AND txid=? AND provider=? AND withdrawal_ref=?").bind(invoiceId,txid,provider,withdrawalRef).first();
+ return {status:stored?"review":"not-accepted",new_claim:Number(result.meta?.changes)===1};
 }
