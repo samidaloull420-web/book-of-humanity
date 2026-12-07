@@ -5,5 +5,8 @@
   "type": "module",
   "dependencies": {
     "ethers": "6.17.0"
+  },
+  "scripts": {
+    "test": "node --test campaign-pricing.test.mjs dedicated-payments.test.mjs"
   }
 }
