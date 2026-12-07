@@ -1412,24 +1412,28 @@ function npGateChecks(){
 // Owner-only paid pilot delivery. Test documents are deliberately watermarked.
 // A single dispatch claim is never automatically reset, even after ambiguous network errors.
 async function npOwnerPDFDispatch(env,row){
- if(!npLiveEnabled(env)||!env.RESEND_API_KEY||!env.MAIL_TEST_TO)return "not-configured";
+ if(!npLiveEnabled(env)||!env.RESEND_API_KEY||!env.MAIL_TEST_TO||!env.BROWSER)return "not-configured";
  const db=env.DB;
  const record=await db.prepare("SELECT d.name,d.country,d.message,d.email,p.order_id AS order_ref,o.state FROM np_owner_pdf_outbox o JOIN np_owner_pilot p ON p.payment_id=o.payment_id JOIN np_owner_delivery_gate g ON g.payment_id=p.payment_id JOIN registration_demo_drafts d ON d.id=p.draft_id WHERE p.slot=1 AND p.payment_id=? AND p.order_id=? AND p.draft_id=? AND p.state='quoted' AND g.state='eligible' AND d.status='verified_test_draft' AND d.amount_microusd=10000000").bind(row.payment_id,row.order_id,row.draft_id).first();
  if(!record||record.email!==env.MAIL_TEST_TO.trim().toLowerCase())return "not-eligible";
  if(record.state!=="pending")return record.state;
- let certificate,page;
- try{
-  certificate=demoPDF(record,"certificate",true);
-  page=demoPDF(record,"page",true);
- }catch{
-  await db.prepare("UPDATE np_owner_pdf_outbox SET state='review',updated_at=? WHERE payment_id=? AND state='pending'").bind(Date.now(),row.payment_id).run();
-  return "review";
- }
+ // Reserve the shared rendering quota before generating any paid-pilot document.
+ const now=Date.now();
+ await db.prepare("CREATE TABLE IF NOT EXISTS bilingual_pdf_download_limit (slot INTEGER PRIMARY KEY CHECK(slot=1),last_request INTEGER NOT NULL)").run();
+ const renderClaim=await db.prepare("INSERT INTO bilingual_pdf_download_limit(slot,last_request) VALUES(1,?) ON CONFLICT(slot) DO UPDATE SET last_request=excluded.last_request WHERE bilingual_pdf_download_limit.last_request<=?").bind(now,now-60000).run();
+ if(Number(renderClaim.meta?.changes)!==1)return "render-rate-limited";
+ const lang=/[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff]/u.test(record.name+" "+record.country+" "+record.message)?"ar":"en";
+ let pdf;
+ try{pdf=await humanityBrowserPDF(env,"bundle",lang,record)}
+ catch{return "render-pending";}
+ // Verify the provider again after rendering, before the irrevocable email claim.
+ const fresh=await npLiveRequest(env,"payment/"+encodeURIComponent(row.payment_id));
+ if(!fresh.ok||npSettlement(row,fresh.data)!=="eligible")return "payment-recheck-required";
  const claim=await db.prepare("UPDATE np_owner_pdf_outbox SET state='sending',updated_at=? WHERE payment_id=? AND order_id=? AND state='pending' AND EXISTS(SELECT 1 FROM np_owner_delivery_gate g WHERE g.payment_id=np_owner_pdf_outbox.payment_id AND g.order_id=np_owner_pdf_outbox.order_id AND g.state='eligible')").bind(Date.now(),row.payment_id,row.order_id).run();
  if(Number(claim.meta?.changes)!==1)return "already-claimed-or-held";
  let state="unknown",providerId=null;
  try{
-  const res=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":"humanity-owner-paid-pilot-"+row.payment_id},redirect:"error",signal:AbortSignal.timeout(10000),body:JSON.stringify({from:sender,to:[env.MAIL_TEST_TO],subject:"The Book of Humanity - Owner paid pilot documents",text:"Private integration-test documents. Not for publication. This email is triggered by a matching payment status verified directly with the payment provider; it is not a commercial receipt.",attachments:[{filename:"Humanity-TEST-certificate.pdf",content:certificate},{filename:"Humanity-TEST-page.pdf",content:page}]})});
+  const res=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":"humanity-owner-paid-pilot-"+row.payment_id},redirect:"error",signal:AbortSignal.timeout(10000),body:JSON.stringify({from:sender,to:[env.MAIL_TEST_TO],subject:"The Book of Humanity - Owner paid pilot documents",text:"Private integration-test document: certificate, personal page and cover. Not for publication. This email is triggered by a matching payment status verified directly with the payment provider; it is not a commercial receipt.",attachments:[{filename:"Humanity-TEST-personal-bundle-"+lang+".pdf",content:pdf.content}]})});
   let body=null;try{body=await res.json()}catch{}
   if(res.ok&&typeof body?.id==="string"&&/^[a-zA-Z0-9-]{1,100}$/.test(body.id)){state="accepted";providerId=body.id}
   else if(res.status>=400&&res.status<500&&res.status!==408&&res.status!==429)state="review";
@@ -1602,7 +1606,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.39", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.40", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
