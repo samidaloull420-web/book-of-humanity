@@ -1492,7 +1492,7 @@ async function humanityBrowserPDF(env,kind,lang){
  return {content:btoa(raw),size:bytes.length};
 }
 function humanityPDFRenderForm(env,message="",status=200){
- return pilotPage('<h2>اختبار PDF العربي والإنجليزي</h2><p>إنشاء ملف PDF واحد يضم الشهادة والصفحة والغلاف (ثلاث صفحات A4) في طلب طباعة واحد وإرساله إلى بريد المشروع فقط. لا تستخدم هذه التجربة بيانات مشترين أو مدفوعات.</p><p>ربط محرك الطباعة: '+(env.BROWSER?'موجود':'غير موجود')+'</p><p>'+esc(message)+'</p><form method="post" action="/document-pdf-test">'+ownerField+'<label>لغة النموذج<select name="lang" style="display:block;width:100%;padding:10px"><option value="ar">العربية</option><option value="en">English</option></select></label><button>إنشاء وإرسال ملف PDF المجمع</button></form><p>إرسال واحد لكل لغة. لا تُعاد محاولة البريد تلقائياً عند عدم وضوح النتيجة.</p>',status);
+ return pilotPage('<h2>اختبار PDF العربي والإنجليزي</h2><p>إنشاء ملف PDF واحد يضم الشهادة والصفحة والغلاف (ثلاث صفحات A4) في طلب طباعة واحد وإرساله إلى بريد المشروع فقط. لا تستخدم هذه التجربة بيانات مشترين أو مدفوعات.</p><p>ربط محرك الطباعة: '+(env.BROWSER?'موجود':'غير موجود')+'</p><p>'+esc(message)+'</p><form method="post" action="/document-pdf-test">'+ownerField+'<label>لغة النموذج<select name="lang" style="display:block;width:100%;padding:10px"><option value="ar">العربية</option><option value="en">English</option></select></label><button name="action" value="download">تنزيل PDF مباشرة (بدون بريد)</button><p></p><button name="action" value="email">إنشاء وإرسال ملف PDF المجمع</button></form><p>إرسال واحد لكل لغة. لا تُعاد محاولة البريد تلقائياً عند عدم وضوح النتيجة. التنزيل مستقل عن الإرسال.</p>',status);
 }
 async function handleHumanityPDFRenderTest(request,env){
  const url=new URL(request.url);
@@ -1501,12 +1501,14 @@ async function handleHumanityPDFRenderTest(request,env){
  if(request.method!=="POST")return humanityPDFRenderForm(env,"طريقة غير مسموحة.",405);
  const origin=request.headers.get("Origin"),site=request.headers.get("Sec-Fetch-Site");
  if(site==="cross-site"||(origin!==url.origin&&!((origin===null||origin==="null")&&site==="same-origin")))return humanityPDFRenderForm(env,"افتح الصفحة مباشرة.",403);
- if(!env.DB||!env.RESEND_API_KEY||!env.MAIL_TEST_TO||!env.MAIL_TEST_TOKEN||env.MAIL_TEST_TOKEN.length<24||!env.BROWSER)return humanityPDFRenderForm(env,"إعدادات محرك الطباعة أو البريد غير مكتملة.",503);
+ if(!env.DB||!env.MAIL_TEST_TOKEN||env.MAIL_TEST_TOKEN.length<24||!env.BROWSER)return humanityPDFRenderForm(env,"إعدادات محرك الطباعة غير مكتملة.",503);
  const form=await smallForm(request),token=form?.get("token")||"";
  if(token.length>200||!await tokenMatches(token,env.MAIL_TEST_TOKEN))return humanityPDFRenderForm(env,"رمز المالك غير صحيح.",403);
  const lang=form.get("lang");
  if(!["ar","en"].includes(lang))return humanityPDFRenderForm(env,"لغة غير صالحة.",400);
  const db=env.DB,id="humanity-print-v1-"+lang;
+ if(form.get("action")==="download")return humanityPDFDownload(env,lang);
+ if(!env.RESEND_API_KEY||!env.MAIL_TEST_TO)return humanityPDFRenderForm(env,"إعدادات البريد غير مكتملة.",503);
  try{
   await db.prepare("CREATE TABLE IF NOT EXISTS bilingual_pdf_test (id TEXT PRIMARY KEY,state TEXT NOT NULL CHECK(state IN ('rendering','render_error','sending','accepted','review','unknown')),updated_at INTEGER NOT NULL,provider_id TEXT)").run();
   const claim=await db.prepare("INSERT INTO bilingual_pdf_test(id,state,updated_at) VALUES(?,'rendering',?) ON CONFLICT(id) DO UPDATE SET state='rendering',updated_at=excluded.updated_at WHERE bilingual_pdf_test.state='render_error'").bind(id,Date.now()).run();
@@ -1536,6 +1538,23 @@ async function handleHumanityPDFRenderTest(request,env){
   await db.prepare("UPDATE bilingual_pdf_test SET state=?,provider_id=?,updated_at=? WHERE id=? AND state='sending'").bind(state,providerId,Date.now(),id).run();
   return humanityPDFRenderForm(env,"تم توليد ملف PDF مجمع ("+sizes.map(x=>Math.ceil(x/1024)+" KB").join("، ")+"). حالة الإرسال: "+state+". افحص المرفقات للتأكد من ظهور الحروف والتصميم. لم تُربط هذه الخدمة بالتسليم المدفوع بعد.",state==="accepted"?200:502);
  }catch{return humanityPDFRenderForm(env,"تعذر إكمال الاختبار. راجع السجل قبل إعادة الإرسال.",503)}
+}
+
+
+async function humanityPDFDownload(env,lang){
+ try{
+  const now=Date.now(),db=env.DB;
+  // One rendering request per minute for this independent owner-only route.
+  await db.prepare("CREATE TABLE IF NOT EXISTS bilingual_pdf_download_limit (slot INTEGER PRIMARY KEY CHECK(slot=1),last_request INTEGER NOT NULL)").run();
+  const claim=await db.prepare("INSERT INTO bilingual_pdf_download_limit(slot,last_request) VALUES(1,?) ON CONFLICT(slot) DO UPDATE SET last_request=excluded.last_request WHERE bilingual_pdf_download_limit.last_request<=?").bind(now,now-60000).run();
+  if(Number(claim.meta?.changes)!==1)return humanityPDFRenderForm(env,"تم طلب التنزيل مؤخراً. لا تكرر الطلب خلال دقيقة.",429);
+  const pdf=await humanityBrowserPDF(env,"bundle",lang);
+  const binary=atob(pdf.content),bytes=new Uint8Array(binary.length);
+  for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
+  return new Response(bytes,{headers:{"Content-Type":"application/pdf","Content-Disposition":'attachment; filename="Humanity-SAMPLE-bundle-'+lang+'.pdf"',"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","X-Robots-Tag":"noindex, nofollow","Referrer-Policy":"no-referrer"}});
+ }catch(e){
+  return humanityPDFRenderForm(env,e?.message==="render-http-429"?"بلغت خدمة الطباعة حد الطلبات. لا تكرر التنزيل فوراً.":"تعذر إنشاء الملف للتنزيل. لم يُرسل بريد.",502);
+ }
 }
 
 // Initial service layer. Sales and data collection stay disabled.
@@ -1576,7 +1595,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.37", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.38", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
