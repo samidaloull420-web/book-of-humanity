@@ -682,7 +682,7 @@ async function registrationDraft(db,sessionHash){
  return db.prepare("SELECT id,name,country,message,amount_microusd FROM registration_demo_drafts WHERE session_hash=?").bind(sessionHash).first();
 }
 function registrationDone(row){
- return pilotPage('<h2>نجح تسجيل المشتري والتحقق من بريده</h2><p>تم إنشاء مسودة طلب مستقلة لهذه الجلسة.</p><p>رقم الطلب: <span dir="ltr" style="overflow-wrap:anywhere">'+esc(row.id)+'</span></p><p>قيمة الطلب التجريبية: '+esc(row.amount_microusd/1000000)+' USDT</p><article><h2 dir="auto">'+esc(row.name)+'</h2><p dir="auto">'+esc(row.country)+'</p><p dir="auto">'+esc(row.message)+'</p><small>THE BOOK OF HUMANITY · PREVIEW</small></article><p>لا دفع أو نشر أو إيرادات. لم تُكتب هذه المسودة في جدول المبيعات الحقيقي.</p><p><a href="/draft-wallet-pilot?draft='+encodeURIComponent(row.id)+'">متابعة ربط المحفظة لهذا الطلب</a></p>');
+ return pilotPage('<h2>نجح تسجيل المشتري والتحقق من بريده</h2><p>تم إنشاء مسودة طلب مستقلة لهذه الجلسة.</p><p>رقم الطلب: <span dir="ltr" style="overflow-wrap:anywhere">'+esc(row.id)+'</span></p><p>قيمة الطلب التجريبية: '+esc(row.amount_microusd/1000000)+' USDT</p><article><h2 dir="auto">'+esc(row.name)+'</h2><p dir="auto">'+esc(row.country)+'</p><p dir="auto">'+esc(row.message)+'</p><small>THE BOOK OF HUMANITY · PREVIEW</small></article><p>لا دفع أو نشر أو إيرادات. لم تُكتب هذه المسودة في جدول المبيعات الحقيقي.</p><p><a href="/draft-wallet-pilot?draft='+encodeURIComponent(row.id)+'">متابعة ربط المحفظة لهذا الطلب (اختياري)</a></p><p><a href="/universal-pay-test?draft='+encodeURIComponent(row.id)+'">الدفع من محفظة أو منصة دون توقيع (اختبار)</a></p>');
 }
 async function handleRegistrationPilot(request,env){
  const url=new URL(request.url);
@@ -796,6 +796,91 @@ async function handleDraftWallet(request,env){
  }catch{return draftWalletStart(id,"تعذر إكمال ربط الطلب. راجع سجل الخادم.",503)}
 }
 
+
+// Universal transfer pilot: no wallet signature, no real payment address displayed,
+// never creates production payments. Each pilot amount is permanently reserved.
+function universalMatch(info,invoice,txid){
+ if(!hex64(txid)||!Number.isSafeInteger(invoice.amount)||invoice.amount<9900100||invoice.amount>10000000||invoice.amount%100!==0)return {status:"invalid-invoice"};
+ if(!info||info.id?.toLowerCase()!==txid.toLowerCase()||!Number.isSafeInteger(info.blockNumber)||info.blockNumber<=0)return {status:"not-confirmed"};
+ if(info.result==="FAILED"||info.receipt?.result!=="SUCCESS")return {status:"execution-failed"};
+ if(!Number.isSafeInteger(info.blockTimeStamp)||info.blockTimeStamp<invoice.issued_at||info.blockTimeStamp>invoice.expires_at)return {status:"outside-window"};
+ if(!Array.isArray(info.log))return {status:"no-transfer"};
+ const matches=[];
+ for(let i=0;i<info.log.length;i++){
+  const l=info.log[i];
+  if(typeof l?.address!=="string"||l.address.toLowerCase()!==usdtContractHex||!Array.isArray(l.topics)||typeof l.topics[0]!=="string"||l.topics[0].toLowerCase()!==transferTopic)continue;
+  if(l.topics.length!==3||!hex64(l.topics[1])||!hex64(l.topics[2])||!hex64(l.data)||!/^0{24}/.test(l.topics[1])||!/^0{24}/.test(l.topics[2]))return {status:"malformed-transfer"};
+  if(l.topics[2].slice(24).toLowerCase()!==recipientHex)continue;
+  if(BigInt("0x"+l.data)===BigInt(invoice.amount))matches.push(i);
+ }
+ if(matches.length!==1)return {status:matches.length>1?"ambiguous":"no-exact-transfer"};
+ return {status:"matched",event_id:txid.toLowerCase()+":"+matches[0]};
+}
+function universalForm(id="",message="",status=200){
+ return pilotPage('<h2>اختبار الدفع من أي منصة متوافقة</h2><p>لا يلزم ربط محفظة أو توقيع. اختبار معزول فقط؛ لا ترسل أموالاً.</p><p>'+esc(message)+'</p><form method="post" action="/universal-pay-test">'+ownerField+'<label>رقم الطلب التجريبي<input name="draft" dir="ltr" value="'+esc(uuidFormat.test(id)?id:"")+'" maxlength="36" required></label><button>إنشاء فاتورة تجريبية واختبار المطابقة</button></form>',status);
+}
+async function universalSchema(db){
+ await db.batch([
+ db.prepare("CREATE TABLE IF NOT EXISTS universal_demo_invoices (id TEXT PRIMARY KEY,draft_id TEXT NOT NULL UNIQUE REFERENCES registration_demo_drafts(id),amount INTEGER NOT NULL UNIQUE CHECK(amount BETWEEN 9900100 AND 10000000 AND amount%100=0),issued_at INTEGER NOT NULL,expires_at INTEGER NOT NULL CHECK(expires_at>issued_at),mode TEXT NOT NULL CHECK(mode='test'),status TEXT NOT NULL CHECK(status='not_payable'))"),
+ db.prepare("CREATE TABLE IF NOT EXISTS universal_demo_claims (event_id TEXT PRIMARY KEY,invoice_id TEXT NOT NULL UNIQUE,run_id TEXT NOT NULL)")
+ ]);
+}
+async function handleUniversalPay(request,env){
+ const url=new URL(request.url);
+ if(url.hostname!==officialHost)return new Response("Use the official domain",{status:403});
+ if(request.method==="GET")return universalForm(url.searchParams.get("draft")||"");
+ if(request.method!=="POST")return universalForm("","طريقة غير مسموحة.",405);
+ const origin=request.headers.get("Origin"),site=request.headers.get("Sec-Fetch-Site");
+ if(site==="cross-site"||(origin!==url.origin&&!((origin===null||origin==="null")&&site==="same-origin")))return universalForm("","افتح الصفحة مباشرة في المتصفح.",403);
+ if(!env.DB||!env.MAIL_TEST_TOKEN||!env.MAIL_TEST_TO||env.MAIL_TEST_TOKEN.length<24)return universalForm("","إعدادات الاختبار غير مكتملة.",503);
+ const form=await smallForm(request),token=form?.get("token")||"";
+ if(token.length>200||!await tokenMatches(token,env.MAIL_TEST_TOKEN))return universalForm("","رمز المالك غير صحيح.",403);
+ const id=(form.get("draft")||"").trim().toLowerCase(),db=env.DB,run=crypto.randomUUID();
+ if(!uuidFormat.test(id))return universalForm("","رقم الطلب غير صالح.",400);
+ try{
+  const draft=await db.prepare("SELECT id,email,amount_microusd FROM registration_demo_drafts WHERE id=? AND status='verified_test_draft'").bind(id).first();
+  if(!draft||draft.email!==env.MAIL_TEST_TO.trim().toLowerCase()||draft.amount_microusd!==10000000)return universalForm(id,"لا يوجد طلب اختبار موثق.",404);
+  await universalSchema(db);
+  const now=Date.now();
+  // Single SQL statement: no amount ever reused, even for expired test invoices.
+  // Discounted amount is a rehearsal only, not an approved commercial price.
+  await db.prepare("WITH RECURSIVE amounts(n) AS (SELECT 9900100 UNION ALL SELECT n+100 FROM amounts WHERE n<10000000) INSERT OR IGNORE INTO universal_demo_invoices(id,draft_id,amount,issued_at,expires_at,mode,status) SELECT ?,?,n,?,?,'test','not_payable' FROM amounts WHERE NOT EXISTS(SELECT 1 FROM universal_demo_invoices WHERE amount=n) ORDER BY random() LIMIT 1").bind(crypto.randomUUID(),id,now,now+3600000).run();
+  const invoice=await db.prepare("SELECT * FROM universal_demo_invoices WHERE draft_id=?").bind(id).first();
+  if(!invoice)return universalForm(id,"نفدت مبالغ الفواتير التجريبية. يلزم نظام عناوين مستقلة للتوسع.",409);
+  const topic=x=>"0".repeat(24)+x,tx=await hashCode("UNIVERSAL-DEMO:"+run);
+  const transfer=(from,to,amount)=>({address:usdtContractHex,topics:[transferTopic,topic(from),topic(to)],data:BigInt(amount).toString(16).padStart(64,"0")});
+  const a="b".repeat(40),b="c".repeat(40),log=transfer(a,recipientHex,invoice.amount);
+  const receipt={id:tx,blockNumber:1,blockTimeStamp:invoice.issued_at+1000,receipt:{result:"SUCCESS"},log:[log]};
+  const check=r=>universalMatch(r,invoice,tx);
+  const otherAmount=invoice.amount===10000000?invoice.amount-100:invoice.amount+100;
+  const otherInvoice={...invoice,amount:otherAmount};
+  const batch={...receipt,log:[log,transfer(b,recipientHex,otherAmount)]};
+  const first=check(batch),second=universalMatch(batch,otherInvoice,tx);
+  const checks=[
+   ["فاتورة مستقلة دون طلب توقيع أو عنوان المرسل",invoice.mode==="test"&&invoice.status==="not_payable"],
+   ["قبول تحويل مطابق من محفظة عادية",check(receipt).status==="matched"],
+   ["قبول تحويل مطابق من عنوان منصة مختلف",check({...receipt,log:[transfer(b,recipientHex,invoice.amount)]}).status==="matched"],
+   ["رفض المبلغ الصافي الناقص بعد الرسوم",check({...receipt,log:[transfer(a,recipientHex,invoice.amount-100)]}).status==="no-exact-transfer"],
+   ["رفض تحويل لمستلم آخر",check({...receipt,log:[transfer(a,b,invoice.amount)]}).status==="no-exact-transfer"],
+   ["رفض عقد عملة آخر",check({...receipt,log:[{...log,address:b}]}).status==="no-exact-transfer"],
+   ["رفض المعاملة غير المؤكدة",check({...receipt,blockNumber:0}).status==="not-confirmed"],
+   ["رفض المعاملة المتأخرة",check({...receipt,blockTimeStamp:invoice.expires_at+1}).status==="outside-window"],
+   ["تمييز تحويلين مختلفين داخل معاملة منصة مجمعة",first.status==="matched"&&second.status==="matched"&&first.event_id!==second.event_id],
+   ["إيقاف المطابقة عند تكرار المبلغ نفسه داخل المعاملة",check({...receipt,log:[log,log]}).status==="ambiguous"]
+  ];
+  const event=tx+":0",otherEvent=tx+":1",i1=run+"-1",i2=run+"-2";
+  const claim=(e,i)=>db.prepare("INSERT OR IGNORE INTO universal_demo_claims(event_id,invoice_id,run_id) VALUES(?,?,?)").bind(e,i,run).run();
+  const attempts=await Promise.all([claim(event,i1),claim(event,i2)]);
+  checks.push(["منع احتساب سجل تحويل واحد لطلبين متزامنين",attempts.filter(r=>Number(r.meta?.changes)===1).length===1]);
+  const winner=await db.prepare("SELECT invoice_id FROM universal_demo_claims WHERE event_id=?").bind(event).first();
+  const repeat=await claim(otherEvent,winner?.invoice_id||i1);
+  checks.push(["منع إسناد دفعتين للفاتورة نفسها",Number(repeat.meta?.changes)===0]);
+  await db.prepare("DELETE FROM universal_demo_claims WHERE run_id=?").bind(run).run();
+  const count=checks.filter(x=>x[1]).length;
+  return pilotPage('<h2>اختبار الدفع متعدد المحافظ: '+count+' / '+checks.length+'</h2><article><small>TEST ONLY · NOT PAYABLE</small><p>رقم الفاتورة: <span dir="ltr" style="overflow-wrap:anywhere">'+esc(invoice.id)+'</span></p><p>القيمة الاسمية: 10 USDT</p><p>المبلغ المميز التجريبي: '+(invoice.amount/1000000).toFixed(4)+' USDT</p><p>الشبكة: TRON / TRC20</p><p>لا يلزم توقيع.</p></article><ul>'+checks.map(([label,ok])=>'<li>'+(ok?'✓ ':'✗ ')+esc(label)+'</li>').join("")+'</ul><p>هذه محاكاة لا تستخدم عناوين دفع فعلية. تخصيص الكسور محدود إلى 1000 فاتورة دون إعادة استعمالها، ولا يدعم المنصات التي لا تقبل الدقة المطلوبة. يحتاج التوسع إلى عناوين مستقلة أو بنية دفع بديلة. الرسوم والدفعات المتأخرة والناقصة تحتاج مراجعة، ولم يُسجل أي إيراد.</p>',count===checks.length?200:500);
+ }catch{try{await db.prepare("DELETE FROM universal_demo_claims WHERE run_id=?").bind(run).run()}catch{}return universalForm(id,"تعذر إكمال اختبار الدفع متعدد المحافظ. راجع سجل الخادم.",503)}
+}
+
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async fetch(request, env) {
@@ -814,6 +899,7 @@ export default {
     if (path === "/commerce-test") return handleCommerceDemo(request,env);
     if (path === "/register-pilot") return handleRegistrationPilot(request,env);
     if (path === "/draft-wallet-pilot") return handleDraftWallet(request,env);
+    if (path === "/universal-pay-test") return handleUniversalPay(request,env);
     if (path === "/register") return new Response("Registration is not open. No payments are accepted.",{status:503,headers:{"Cache-Control":"no-store","Content-Type":"text/plain; charset=utf-8"}});
     if (path === "/wallet-pilot.js" && request.method==="GET" && new URL(request.url).hostname===officialHost) return new Response(walletPilotJS,{headers:{"Content-Type":"application/javascript; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     if (path === "/api/status" && ["GET", "HEAD"].includes(request.method)) {
@@ -823,7 +909,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.23", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.24", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
