@@ -1098,23 +1098,37 @@ async function handleGatewayCheck(request,env){
  const form=await smallForm(request),token=form?.get("token")||"";
  if(token.length>200||!await tokenMatches(token,env.MAIL_TEST_TOKEN))return gatewayCheckForm("رمز المالك غير صحيح.",403);
  const headers={Accept:"application/json"};
- let online=false,min=null,minError=false;
- try{
-  const res=await fetch("https://api.nowpayments.io/v1/status",{method:"GET",headers,redirect:"error",signal:AbortSignal.timeout(10000)});
-  if(res.ok){const data=await res.json();online=String(data.message||"").toUpperCase()==="OK"}
- }catch{}
- if(env.NOWPAYMENTS_API_KEY){
+ const key=String(env.NOWPAYMENTS_API_KEY||"").trim();
+ // Never print response bodies, request headers, credentials or exception messages.
+ async function probe(path,auth){
   try{
-   const query=new URLSearchParams({currency_from:"usdttrc20",currency_to:"usdttrc20",is_fixed_rate:"false",is_fee_paid_by_user:"false"});
-   const res=await fetch("https://api.nowpayments.io/v1/min-amount?"+query,{method:"GET",headers:{...headers,"x-api-key":env.NOWPAYMENTS_API_KEY},redirect:"error",signal:AbortSignal.timeout(10000)});
-   if(res.ok){
-    const data=await res.json(),raw=String(data.min_amount??"");
-    if(/^\d{1,10}(\.\d{1,12})?$/.test(raw)&&Number(raw)>0)min=Number(raw);
-   }
-   if(min===null)minError=true;
-  }catch{minError=true}
+   const res=await fetch("https://api.nowpayments.io/v1/"+path,{method:"GET",headers:auth?{...headers,"x-api-key":key}:headers,redirect:"manual",signal:AbortSignal.timeout(12000)});
+   let data=null;try{data=await res.json()}catch{}
+   const diagnosis="HTTP "+res.status+(res.status>=300&&res.status<400?" — إعادة توجيه":!data?" — استجابة غير JSON":"");
+   return {ok:res.ok,data,diagnosis};
+  }catch(e){return {ok:false,data:null,diagnosis:e?.name==="TimeoutError"||e?.name==="AbortError"?"انتهت مهلة الاتصال":"تعذر الاتصال على مستوى الشبكة"}}
  }
- return pilotPage('<h2>نتيجة فحص بوابة الدفع</h2><ul><li>حالة الاتصال: '+(online?'نجحت قراءة حالة الخدمة':'لم يتأكد الاتصال')+'</li><li>مفتاح API: '+(env.NOWPAYMENTS_API_KEY?'موجود بالخادم':'غير مضاف بعد')+'</li><li>الحد الأدنى لنفس العملة والشبكة: '+(min!==null?esc(min)+' USDT':minError?'تعذرت قراءة الحد الأدنى':'غير متاح قبل ربط المفتاح')+'</li><li>ملاءمة سعر 10 USDT وفق قراءة الحد الأدنى وحدها: '+(min===null?'غير مؤكدة':min<=10?'ممكن مبدئيًا؛ يلزم عرض فاتورة فعلي من المزود':'غير مناسب حاليًا')+'</li></ul><p>قبول التاجر من الضفة الغربية، أهلية Custody، العرض الترويجي، تكلفة السحب، ومتطلبات الامتثال غير مؤكدة. هذا الفحص لا يوافق على أي شروط، ولا يفعّل المبيعات أو يستقبل أموالًا.</p>');
+ const query=new URLSearchParams({currency_from:"usdttrc20",currency_to:"usdttrc20",is_fixed_rate:"false",is_fee_paid_by_user:"false"});
+ const [status,coins,minimum]=await Promise.all([
+  probe("status",false),
+  key?probe("merchant/coins",true):Promise.resolve(null),
+  key?probe("min-amount?"+query.toString(),true):Promise.resolve(null)
+ ]);
+ const online=status.ok&&String(status.data?.message||"").trim().toUpperCase()==="OK";
+ const list=Array.isArray(coins?.data?.selectedCurrencies)?coins.data.selectedCurrencies:Array.isArray(coins?.data?.currencies)?coins.data.currencies:null;
+ const enabled=list?list.some(c=>typeof c==="string"&&c.toLowerCase()==="usdttrc20"):null;
+ const raw=String(minimum?.data?.min_amount??"");
+ const min=minimum?.ok&&/^\d{1,10}(\.\d{1,12})?$/.test(raw)&&Number(raw)>0?Number(raw):null;
+ const line=(name,value)=>'<li>'+esc(name)+': <span dir="auto">'+esc(value)+'</span></li>';
+ return pilotPage('<h2>تشخيص بوابة NOWPayments</h2><ul>'+[
+  line("حالة الخدمة",status.diagnosis+(online?" — OK":"")),
+  line("المفتاح محفوظ",key?"نعم":"لا"),
+  line("فحص حساب التاجر / merchant/coins",coins?.diagnosis||"لم يتم"),
+  line("USDT TRC20 ضمن العملات المختارة",enabled===null?"غير متأكد":enabled?"نعم":"لا"),
+  line("فحص الحد الأدنى / min-amount",minimum?.diagnosis||"لم يتم"),
+  line("الحد الأدنى",min===null?"غير متاح":min+" USDT"),
+  line("ملاءمة مبلغ 10 USDT",min===null?"غير مؤكدة":min<=10?"ممكن مبدئيًا":"غير مناسب حاليًا")
+ ].join("")+'</ul><p>رمز 401 يشير عادة إلى مشكلة مصادقة، و403 إلى منع الوصول أو صلاحياته، و429 إلى حد الطلبات، و5xx إلى مشكلة لدى الخدمة أو الوسيط. لا نستنتج سببًا نهائيًا من الرمز وحده.</p><p>لم تُنشأ فاتورة أو تُرسل أموال. لا تظهر المفاتيح أو بيانات الاستجابة الخام. أهلية التاجر ورسوم الحساب وتكلفة السحب ما زالت بحاجة إلى تأكيد.</p>');
 }
 
 // Initial service layer. Sales and data collection stay disabled.
@@ -1149,7 +1163,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.28", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.29", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
