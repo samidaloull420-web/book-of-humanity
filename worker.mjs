@@ -1131,6 +1131,99 @@ async function handleGatewayCheck(request,env){
  ].join("")+'</ul><p>رمز 401 يشير عادة إلى مشكلة مصادقة، و403 إلى منع الوصول أو صلاحياته، و429 إلى حد الطلبات، و5xx إلى مشكلة لدى الخدمة أو الوسيط. لا نستنتج سببًا نهائيًا من الرمز وحده.</p><p>لم تُنشأ فاتورة أو تُرسل أموال. لا تظهر المفاتيح أو بيانات الاستجابة الخام. أهلية التاجر ورسوم الحساب وتكلفة السحب ما زالت بحاجة إلى تأكيد.</p>');
 }
 
+
+// Preview IPN authentication only. No production invoice or payment may be settled here.
+const npIPNPath="/api/nowpayments/ipn";
+function npIPNReply(status,message){return new Response(message,{status,headers:{"Content-Type":"text/plain; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}})}
+function npSorted(value,depth=0){
+ if(depth>24)throw new Error("nested");
+ if(Array.isArray(value))return value.map(v=>npSorted(v,depth+1));
+ if(value!==null&&typeof value==="object"){
+  const sorted=Object.create(null);
+  for(const k of Object.keys(value).sort())sorted[k]=npSorted(value[k],depth+1);
+  return sorted;
+ }
+ return value;
+}
+function npCanonical(payload){return JSON.stringify(npSorted(payload))}
+async function npHmacKey(secret){return crypto.subtle.importKey("raw",new TextEncoder().encode(secret),{name:"HMAC",hash:"SHA-512"},false,["sign","verify"])}
+async function npSign(secret,payload){
+ const bytes=await crypto.subtle.sign("HMAC",await npHmacKey(secret),new TextEncoder().encode(npCanonical(payload)));
+ return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,"0")).join("");
+}
+async function npVerify(secret,payload,sig){
+ if(typeof sig!=="string"||!/^[0-9a-f]{128}$/i.test(sig))return false;
+ const bytes=Uint8Array.from(sig.match(/../g),x=>parseInt(x,16));
+ return crypto.subtle.verify("HMAC",await npHmacKey(secret),bytes,new TextEncoder().encode(npCanonical(payload)));
+}
+async function npReadJSON(request){
+ const max=32768,length=request.headers.get("Content-Length");
+ if(length!==null&&(!/^\d+$/.test(length)||Number(length)>max))return null;
+ if(!request.body)return null;
+ const reader=request.body.getReader(),parts=[];let size=0;
+ try{
+  while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>max){await reader.cancel();return null}parts.push(value)}
+  const all=new Uint8Array(size);let offset=0;
+  for(const p of parts){all.set(p,offset);offset+=p.byteLength}
+  const data=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(all));
+  if(!data||typeof data!=="object"||Array.isArray(data))return null;
+  return data;
+ }catch{return null}finally{reader.releaseLock()}
+}
+async function handleNPIPN(request,env){
+ if(new URL(request.url).hostname!==officialHost)return npIPNReply(403,"Official domain required");
+ if(request.method==="GET"||request.method==="HEAD")return npIPNReply(200,request.method==="HEAD"?null:"IPN preview endpoint; checkout disabled");
+ if(request.method!=="POST")return npIPNReply(405,"Method not allowed");
+ const secret=String(env.NOWPAYMENTS_IPN_SECRET||"").trim();
+ if(!secret)return npIPNReply(503,"IPN not configured");
+ const sig=request.headers.get("x-nowpayments-sig");
+ if(!sig||!/^[0-9a-f]{128}$/i.test(sig))return npIPNReply(401,"Invalid signature");
+ const payload=await npReadJSON(request);
+ if(!payload)return npIPNReply(400,"Invalid payload");
+ try{
+  if(!await npVerify(secret,payload,sig))return npIPNReply(401,"Invalid signature");
+  // Only this fixed synthetic self-test is acknowledged. Actual callbacks are
+  // explicitly NOT acknowledged as processed while checkout is disabled.
+  if(Object.keys(payload).length===2&&payload.kind==="humanity-preview-self-test"&&payload.version===1)return npIPNReply(200,"Authenticated synthetic test");
+  return npIPNReply(503,"Checkout disabled; notification not processed");
+ }catch{return npIPNReply(400,"Invalid payload")}
+}
+function npIPNTestForm(message="",status=200){
+ return pilotPage('<h2>اختبار حماية إشعارات الدفع</h2><p>اختبار التوقيع باستخدام المفتاح المخزن بالخادم دون كشفه. لا إنشاء فواتير أو استقبال دفعات.</p><p>'+esc(message)+'</p><form method="post" action="/gateway-ipn-test">'+ownerField+'<button>اختبار التوقيع والتحقق</button></form>',status);
+}
+async function handleNPIPNTest(request,env){
+ const url=new URL(request.url);
+ if(url.hostname!==officialHost)return npIPNReply(403,"Official domain required");
+ if(request.method==="GET")return npIPNTestForm();
+ if(request.method!=="POST")return npIPNTestForm("طريقة غير مسموحة.",405);
+ const origin=request.headers.get("Origin"),site=request.headers.get("Sec-Fetch-Site");
+ if(site==="cross-site"||(origin!==url.origin&&!((origin===null||origin==="null")&&site==="same-origin")))return npIPNTestForm("افتح الصفحة مباشرة في المتصفح.",403);
+ if(!env.MAIL_TEST_TOKEN||env.MAIL_TEST_TOKEN.length<24)return npIPNTestForm("إعدادات الاختبار غير مكتملة.",503);
+ const form=await smallForm(request),token=form?.get("token")||"";
+ if(token.length>200||!await tokenMatches(token,env.MAIL_TEST_TOKEN))return npIPNTestForm("رمز المالك غير صحيح.",403);
+ const secret=String(env.NOWPAYMENTS_IPN_SECRET||"").trim();
+ if(!secret)return npIPNTestForm("مفتاح NOWPAYMENTS_IPN_SECRET غير موجود بالخادم.",503);
+ try{
+  const payload={version:1,kind:"humanity-preview-self-test"};
+  const sig=await npSign(secret,payload);
+  const send=(body,signature)=>handleNPIPN(new Request("https://"+officialHost+npIPNPath,{method:"POST",headers:{"Content-Type":"application/json",...(signature?{"x-nowpayments-sig":signature}:{})},body:JSON.stringify(body)}),env);
+  const realFixture={payment_id:123456789,payment_status:"finished",pay_currency:"usdttrc20",actually_paid:10,order_id:"synthetic-only"};
+  const nested={z:1,a:{z:2,a:3},b:[{z:4,a:5}]};
+  const tests=[
+   ["المفتاح السري موجود في الخادم",true],
+   ["ترتيب حقول JSON الداخلية والخارجية",npCanonical(nested)==='{"a":{"a":3,"z":2},"b":[{"a":5,"z":4}],"z":1}'],
+   ["مطابقة HMAC-SHA512 مع متجه RFC 4231",await (async()=>{const key=await crypto.subtle.importKey("raw",new Uint8Array(20).fill(11),{name:"HMAC",hash:"SHA-512"},false,["sign"]);const b=await crypto.subtle.sign("HMAC",key,new TextEncoder().encode("Hi There"));return Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,"0")).join("")==="87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854"})()],
+   ["قبول رسالة الاختبار الموقعة", (await send(payload,sig)).status===200],
+   ["رفض تغيير البيانات بعد التوقيع",(await send({...payload,version:2},sig)).status===401],
+   ["رفض الإشعار دون توقيع",(await send(payload,null)).status===401],
+   ["رفض التوقيع بمفتاح مختلف",(await send(payload,await npSign(secret+"-wrong",payload))).status===401],
+   ["عدم تسوية إشعار دفع أثناء إغلاق المبيعات",(await send(realFixture,await npSign(secret,realFixture))).status===503]
+  ];
+  const count=tests.filter(x=>x[1]).length;
+  return pilotPage('<h2>نتيجة حماية الإشعارات: '+count+' / '+tests.length+'</h2><ul>'+tests.map(([label,ok])=>'<li>'+(ok?'✓ ':'✗ ')+esc(label)+'</li>').join("")+'</ul><p>هذا اختبار داخلي للتوقيع، وليس إشعارًا واردًا من NOWPayments. لم يسجل أي مبلغ أو يرسل بريدًا. نقطة الإشعار في وضع المعاينة ولا تعالج الدفعات الحقيقية بعد.</p>',count===tests.length?200:500);
+ }catch{return npIPNTestForm("تعذر تنفيذ اختبار التوقيع.",503)}
+}
+
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async fetch(request, env) {
@@ -1154,6 +1247,8 @@ export default {
     if (path === "/address-source-test") return handleAddressDemo(request,env);
     if (path === "/sweep-cost") return handleFeeAssessment(request,env);
     if (path === "/gateway-check") return handleGatewayCheck(request,env);
+    if (path === "/gateway-ipn-test") return handleNPIPNTest(request,env);
+    if (path === npIPNPath) return handleNPIPN(request,env);
     if (path === "/register") return new Response("Registration is not open. No payments are accepted.",{status:503,headers:{"Cache-Control":"no-store","Content-Type":"text/plain; charset=utf-8"}});
     if (path === "/wallet-pilot.js" && request.method==="GET" && new URL(request.url).hostname===officialHost) return new Response(walletPilotJS,{headers:{"Content-Type":"application/javascript; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     if (path === "/api/status" && ["GET", "HEAD"].includes(request.method)) {
@@ -1163,7 +1258,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.29", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.30", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
