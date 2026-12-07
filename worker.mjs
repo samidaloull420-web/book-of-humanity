@@ -1778,7 +1778,7 @@ async function humanityRegistrationWeb(request,env,action=""){
 // Commercial payment staging. No environment flags are enabled by this change.
 // An invoice is created at most once per verified draft. Ambiguous creates are held for review.
 function humanityCheckoutApproved(env){
- return humanityRegistrationApproved(env)&&humanityFulfillmentApproved(env)&&env.HUMANITY_CHECKOUT_OPEN==="approved-commercial-checkout"&&env.HUMANITY_MERCHANT_APPROVAL==="verified-merchant-and-withdrawal"&&!!env.NOWPAYMENTS_API_KEY&&!!env.NOWPAYMENTS_IPN_SECRET;
+ return humanityRegistrationApproved(env)&&humanityFulfillmentApproved(env)&&env.HUMANITY_PAYMENT_INSTRUCTIONS==="approved-instructions"&&env.HUMANITY_CHECKOUT_OPEN==="approved-commercial-checkout"&&env.HUMANITY_MERCHANT_APPROVAL==="verified-merchant-and-withdrawal"&&!!env.NOWPAYMENTS_API_KEY&&!!env.NOWPAYMENTS_IPN_SECRET;
 }
 async function humanityCheckoutSchema(db){
  await db.batch([
@@ -1885,6 +1885,15 @@ async function humanityFulfillNext(env){
   if(fresh.decision!=="eligible")return await reset("pending");
  }catch{return await reset("pending")}
  if(!humanityFulfillmentApproved(env))return await reset("pending");
+ // Persist the exact rendered file before any email dispatch. Avoid oversized D1 rows.
+ if(pdf.content.length>1000000)return await reset("review");
+ try{
+  await db.prepare("CREATE TABLE IF NOT EXISTS commercial_document_archive_v1(draft_id TEXT PRIMARY KEY,payment_id TEXT NOT NULL UNIQUE,pdf_base64 TEXT NOT NULL,created_at INTEGER NOT NULL)").run();
+  await db.prepare("INSERT OR IGNORE INTO commercial_document_archive_v1(draft_id,payment_id,pdf_base64,created_at) SELECT f.draft_id,f.payment_id,?,? FROM commercial_fulfillment_v1 f JOIN commercial_entitlement_v1 e ON e.draft_id=f.draft_id AND e.payment_id=f.payment_id WHERE f.draft_id=? AND f.state='rendering' AND f.updated_at=? AND e.state='eligible'").bind(pdf.content,Date.now(),row.draft_id,now).run();
+  const stored=await db.prepare("SELECT pdf_base64 FROM commercial_document_archive_v1 WHERE draft_id=? AND payment_id=?").bind(row.draft_id,row.payment_id).first();
+  if(!stored?.pdf_base64)return await reset("review");
+  pdf.content=stored.pdf_base64;
+ }catch{return await reset("pending")}
  const send=await db.prepare("UPDATE commercial_fulfillment_v1 SET state='sending',updated_at=? WHERE draft_id=? AND state='rendering' AND updated_at=? AND EXISTS(SELECT 1 FROM commercial_entitlement_v1 e WHERE e.draft_id=commercial_fulfillment_v1.draft_id AND e.state='eligible')").bind(Date.now(),row.draft_id,now).run();
  if(Number(send.meta?.changes)!==1)return "held-or-claimed";
  let state="unknown";
@@ -1955,10 +1964,45 @@ async function humanityCheckoutWeb(request,env,action="view"){
  }catch{return page(t("Checkout unavailable. Do not send funds.","الدفع غير متاح. لا ترسل أموالاً."),503)}
 }
 
+
+// Reconcile already-created invoices independently of the sales switch.
+// Never create new invoices or move funds from this background handler.
+async function humanityReconcileOne(env){
+ if(!env.DB||!env.NOWPAYMENTS_API_KEY||env.HUMANITY_RECONCILIATION_OPEN!=="approved-reconciliation")return "closed";
+ await humanityCommercialSchema(env.DB);await humanityCheckoutSchema(env.DB);
+ const now=Date.now(),db=env.DB;
+ const row=await db.prepare("SELECT i.* FROM commercial_invoice_v1 i LEFT JOIN commercial_entitlement_v1 e ON i.payment_id=e.payment_id WHERE i.state='quoted' AND i.last_check<? AND (e.payment_id IS NULL OR (e.state='eligible' AND e.observed_at<?)) AND i.created_at>=? ORDER BY i.last_check ASC LIMIT 1").bind(now-60000,now-3600000,now-30*86400000).first();
+ if(!row)return "empty";
+ const claim=await db.prepare("UPDATE commercial_invoice_v1 SET last_check=? WHERE draft_id=? AND last_check=?").bind(now,row.draft_id,row.last_check).run();
+ if(Number(claim.meta?.changes)!==1)return "claimed";
+ return (await humanityCommercialObserve(env,row)).decision;
+}
+async function handleHumanityLaunchAdmin(request,env){
+ const url=new URL(request.url);
+ if(url.hostname!==officialHost)return new Response("Official domain required",{status:403});
+ const formHTML='<form method="post" action="/launch-admin">'+ownerField+'<button>عرض فحص جاهزية الإطلاق</button></form>';
+ if(request.method==="GET")return pilotPage('<h2>مراجعة جاهزية الإطلاق</h2><p>قراءة الإعدادات فقط، لا ينشئ فاتورة ولا يفتح المبيعات.</p>'+formHTML);
+ if(request.method!=="POST"||request.headers.get("Origin")!==url.origin)return pilotPage("طلب غير صالح",403);
+ const form=await smallForm(request),token=form?.get("token")||"";
+ if(!env.MAIL_TEST_TOKEN||token.length>200||!await tokenMatches(token,env.MAIL_TEST_TOKEN))return pilotPage("رمز غير صحيح",403);
+ const checks=[
+ ["قاعدة البيانات",!!env.DB],["مفتاح بوابة الدفع",!!env.NOWPAYMENTS_API_KEY],["توقيع إشعارات الدفع",!!env.NOWPAYMENTS_IPN_SECRET],["البريد",!!env.RESEND_API_KEY],["الحماية",!!env.TURNSTILE_SECRET_KEY],["محرك الوثائق",!!env.BROWSER],
+ ["اعتماد الأهلية والسحب (إعداد يدوي، ليس إثباتاً مستقلاً)",env.HUMANITY_MERCHANT_APPROVAL==="verified-merchant-and-withdrawal"],
+ ["الشروط النهائية وإعداد التسجيل",humanityRegistrationApproved(env)],
+ ["التسوية الدورية",env.HUMANITY_RECONCILIATION_OPEN==="approved-reconciliation"],
+ ["تشغيل التسليم",humanityFulfillmentApproved(env)],
+ ["فتح الدفع",humanityCheckoutApproved(env)]
+ ];
+ let schema=false;
+ try{await humanityCommercialSchema(env.DB);await humanityCheckoutSchema(env.DB);schema=true}catch{}
+ checks.push(["إنشاء جداول المعاملات التجارية",schema]);
+ return pilotPage('<h2>جاهزية الإطلاق — فحص الإعدادات</h2><ul>'+checks.map(([label,ok])=>'<li>'+(ok?'✓ ':'✗ ')+esc(label)+'</li>').join("")+'</ul><p>هذا فحص إعدادات، وليس اختبار دفع حقيقي أو تحققاً قانونياً. لا تغيّر مفاتيح التفعيل قبل اعتماد الشروط واختبار دورة الدفع والسحب والتسليم.</p>'+formHTML);
+}
+
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async scheduled(controller,env,ctx){
-    if(humanityFulfillmentApproved(env))ctx.waitUntil(humanityFulfillNext(env).catch(()=>{}));
+    ctx.waitUntil((async()=>{try{await humanityReconcileOne(env)}catch{};try{if(humanityFulfillmentApproved(env))await humanityFulfillNext(env)}catch{}})());
   },
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
@@ -1987,6 +2031,7 @@ export default {
     if (path === "/gateway-readiness") return handleNPReadiness(request,env);
     if (path === "/gateway-order-pilot") return handleNPOwnerOrder(request,env);
     if (path === npIPNPath) return handleNPIPN(request,env);
+    if (path === "/launch-admin") return handleHumanityLaunchAdmin(request,env);
     if (path === "/fulfillment-admin") return handleHumanityFulfillmentAdmin(request,env);
     if (path === "/checkout") return humanityCheckoutWeb(request,env);
     if (path === "/checkout/create") return humanityCheckoutWeb(request,env,"create");
@@ -2005,7 +2050,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.49", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.50", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
