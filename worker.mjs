@@ -107,6 +107,83 @@ async function handleSecurityTest(request,env){
   return turnstileTestPage("لم ينجح التحقق الأمني. افتح اختباراً جديداً وأكمل التحقق.",403,false);
 }
 
+
+// Payment verifier foundation. No mainnet settlement or customer credit is enabled.
+// Addresses below are public, checksum-validated TRON Base58Check payloads (20-byte log form).
+const usdtContractHex="a614f803b6fd780986a42c78ec9c7f77e6ded13c";
+const recipientHex="ed438cb602cacdae9e0d461cd2f31f19ad5456b9";
+const transferTopic="ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+const hex64=s=>typeof s==="string"&&/^[0-9a-f]{64}$/i.test(s);
+function evaluateSolidReceipt(info,expected){
+  // expected.sender must come from independently authenticated wallet ownership before live use.
+  if(!hex64(expected.txid)||!/^[0-9a-f]{40}$/.test(expected.sender||"")||!Number.isSafeInteger(expected.amount)||expected.amount<=0||!Number.isSafeInteger(expected.issuedAt)||!Number.isSafeInteger(expected.expiresAt)||expected.expiresAt<=expected.issuedAt)return "invalid-order";
+  if(!info||typeof info.id!=="string"||info.id.toLowerCase()!==expected.txid.toLowerCase()||!Number.isSafeInteger(info.blockNumber)||info.blockNumber<=0)return "not-confirmed";
+  if(info.result==="FAILED"||info.receipt?.result!=="SUCCESS")return "execution-failed";
+  if(!Number.isSafeInteger(info.blockTimeStamp)||info.blockTimeStamp<expected.issuedAt||info.blockTimeStamp>expected.expiresAt)return "outside-window";
+  if(!Array.isArray(info.log))return "no-transfer";
+  const relevant=info.log.filter(l=>typeof l?.address==="string"&&l.address.toLowerCase()===usdtContractHex&&Array.isArray(l.topics)&&typeof l.topics[0]==="string"&&l.topics[0].toLowerCase()===transferTopic);
+  // Conservative first release: reject ambiguous multi-transfer receipts.
+  if(relevant.length!==1)return "no-unique-usdt-transfer";
+  const log=relevant[0];
+  if(log.topics.length!==3||!hex64(log.topics[1])||!hex64(log.topics[2])||!hex64(log.data)||!/^0{24}/.test(log.topics[1])||!/^0{24}/.test(log.topics[2]))return "malformed-transfer";
+  if(log.topics[2].slice(24).toLowerCase()!==recipientHex)return "wrong-recipient";
+  if(log.topics[1].slice(24).toLowerCase()!==expected.sender)return "wrong-sender";
+  if(BigInt("0x"+log.data)!==BigInt(expected.amount))return "wrong-amount";
+  return "matched";
+}
+// Read-only mainnet adapter. Not exposed as a checkout endpoint; never marks an order paid.
+async function fetchSolidReceipt(txid,env){
+  if(!hex64(txid))throw new Error("invalid-txid");
+  const headers={"Content-Type":"application/json"};
+  if(env.TRON_GRID_API_KEY)headers["TRON-PRO-API-KEY"]=env.TRON_GRID_API_KEY;
+  const res=await fetch("https://api.trongrid.io/walletsolidity/gettransactioninfobyid",{method:"POST",headers,body:JSON.stringify({value:txid.toLowerCase()}),signal:AbortSignal.timeout(10000)});
+  if(!res.ok)throw new Error("provider-unavailable");
+  return await res.json();
+}
+function paymentTestForm(){
+  return pilotPage('<h2>اختبار منطق الدفع USDT – TRC20</h2><p>محاكاة فقط: لا تُرسل أي مبلغ. جميع الإيصالات اصطناعية وغير موجودة على الشبكة.</p><form method="post" action="/payment-test">'+ownerField+'<button>تشغيل اختبارات الدفع</button></form>');
+}
+async function handlePaymentTest(request,env){
+  const url=new URL(request.url);
+  if(url.hostname!==officialHost)return new Response("Use the official domain",{status:403});
+  if(request.method==="GET")return paymentTestForm();
+  if(request.method!=="POST")return pilotPage("طريقة غير مسموحة.",405);
+  const origin=request.headers.get("Origin"),site=request.headers.get("Sec-Fetch-Site");
+  if(site==="cross-site"||(origin!==url.origin&&!((origin===null||origin==="null")&&site==="same-origin")))return pilotPage("افتح الصفحة مباشرة في Chrome.",403);
+  if(!env.DB||!env.MAIL_TEST_TOKEN||env.MAIL_TEST_TOKEN.length<24)return pilotPage("إعدادات الاختبار غير مكتملة.",503);
+  const form=await smallForm(request),token=form?.get("token")||"";
+  if(token.length>200||!await tokenMatches(token,env.MAIL_TEST_TOKEN))return pilotPage("رمز المالك غير صحيح.",403);
+  try{
+    const order=await env.DB.prepare("SELECT order_ref,amount_microusd FROM checkout_pilot WHERE id=? AND state='verified'").bind(pilotId).first();
+    if(!order||order.amount_microusd!==10000000)return pilotPage("لم يوجد طلب تجريبي موثق بقيمة 10 USDT.",409);
+    const time=Date.now(),txid="a".repeat(64),senderHex="b".repeat(40),topic=a=>"0".repeat(24)+a;
+    const expected={txid,sender:senderHex,amount:order.amount_microusd,issuedAt:time-60000,expiresAt:time+60000};
+    const log={address:usdtContractHex,topics:[transferTopic,topic(senderHex),topic(recipientHex)],data:BigInt(expected.amount).toString(16).padStart(64,"0")};
+    const good={id:txid,blockNumber:1,blockTimeStamp:time,receipt:{result:"SUCCESS"},log:[log]};
+    const altered=l=>({...good,log:[{...log,...l}]});
+    const cases=[
+      ["قبول إيصال محاكاة مطابق",good,"matched"],
+      ["رفض معاملة غير مؤكدة",{},"not-confirmed"],
+      ["رفض تنفيذ فاشل",{...good,result:"FAILED"},"execution-failed"],
+      ["رفض عقد عملة غير USDT",altered({address:"c".repeat(40)}),"no-unique-usdt-transfer"],
+      ["رفض محفظة مستلمة خاطئة",altered({topics:[transferTopic,topic(senderHex),topic("d".repeat(40))]}),"wrong-recipient"],
+      ["رفض مرسل غير مطابق للطلب",altered({topics:[transferTopic,topic("e".repeat(40)),topic(recipientHex)]}),"wrong-sender"],
+      ["رفض المبلغ الناقص",altered({data:9999999n.toString(16).padStart(64,"0")}),"wrong-amount"],
+      ["رفض تحويل سابق للطلب",{...good,blockTimeStamp:time-120000},"outside-window"],
+      ["رفض إيصال متعدد التحويلات",{...good,log:[log,log]},"no-unique-usdt-transfer"],
+      ["رفض رقم معاملة مختلف",{...good,id:"f".repeat(64)},"not-confirmed"]
+    ];
+    const results=cases.map(([label,fixture,wanted])=>[label,evaluateSolidReceipt(fixture,expected)===wanted]);
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS payment_replay_test (txid TEXT PRIMARY KEY,order_id TEXT NOT NULL UNIQUE,run_id TEXT NOT NULL)").run();
+    const run=crypto.randomUUID(),txA="test-"+run+"-a",txB="test-"+run+"-b",orderA="test-"+run+"-1",orderB="test-"+run+"-2";
+    const add=(tx,ord)=>env.DB.prepare("INSERT OR IGNORE INTO payment_replay_test(txid,order_id,run_id) VALUES(?,?,?)").bind(tx,ord,run);
+    const db=await env.DB.batch([add(txA,orderA),add(txA,orderB),add(txB,orderA),env.DB.prepare("DELETE FROM payment_replay_test WHERE run_id=?").bind(run)]);
+    results.push(["قبول المطالبة الأولى في جدول الاختبار",Number(db[0].meta?.changes)===1],["رفض تكرار رقم المعاملة لطلب آخر",Number(db[1].meta?.changes)===0],["رفض إسناد تحويل ثان للطلب نفسه",Number(db[2].meta?.changes)===0],["إزالة بيانات اختبار التكرار",Number(db[3].meta?.changes)===1]);
+    const count=results.filter(r=>r[1]).length;
+    return pilotPage('<h2>نتيجة اختبار الدفع: '+count+' / '+results.length+'</h2><p>طلب المحاكاة: <span dir="ltr">'+esc(order.order_ref)+'</span></p><ul>'+results.map(([label,ok])=>'<li>'+(ok?'✓ ':'✗ ')+esc(label)+'</li>').join("")+'</ul><p>لم تُجرَ استعلامات حقيقية للشبكة، ولم يُحتسب أي دفع أو إيراد. اختبار ملكية المحفظة والربط الحي والتسليم لا يزال مطلوباً.</p>',count===results.length?200:500);
+  }catch{return pilotPage("تعذر تشغيل اختبار الدفع. راجع سجل الخادم.",503)}
+}
+
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async fetch(request, env) {
@@ -115,6 +192,7 @@ export default {
     if (path === "/join-test") return new Response("Completed registration pilot retired",{status:410});
     if (path === "/checkout-test") return joinPilot(request,env);
     if (path === "/security-test") return handleSecurityTest(request,env);
+    if (path === "/payment-test") return handlePaymentTest(request,env);
     if (path === "/api/status" && ["GET", "HEAD"].includes(request.method)) {
       let databaseReady = false;
       try {
@@ -122,7 +200,7 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.12", mode: "preview", checkoutEnabled: false, databaseReady
+        service: "book-of-humanity", version: "0.13", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
