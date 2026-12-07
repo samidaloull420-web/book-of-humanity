@@ -1,3 +1,4 @@
+import { initDirectLedger } from "./direct-commerce.mjs";
 import { humanityCampaignPrice } from "./campaign-pricing.mjs";
 import { matchDedicatedReceipt } from "./dedicated-payments.mjs";
 import { keccak256, toUtf8Bytes, recoverAddress, SigningKey, getBytes, encodeBase58, decodeBase58, toBeHex, HDNodeWallet, HDNodeVoidWallet } from "ethers";
@@ -1731,6 +1732,64 @@ async function handleHumanityCommercialRegistration(request,env,action){
 }
 
 
+// Staging only. Public registration remains closed until direct checkout, recovery and fulfillment are tested.
+function humanityDirectRegistrationApproved(env){return false;}
+async function humanityDirectRegistrationSchema(db){
+ await initDirectLedger(db);
+ await db.batch([
+  db.prepare("CREATE TABLE IF NOT EXISTS direct_reg_sessions_v2(session_hash TEXT PRIMARY KEY,draft_id TEXT NOT NULL UNIQUE,email TEXT NOT NULL,name TEXT NOT NULL,country TEXT NOT NULL,message TEXT NOT NULL,lang TEXT NOT NULL CHECK(lang IN ('ar','en')),terms_version TEXT NOT NULL,consent_at INTEGER NOT NULL,ip_hash TEXT NOT NULL,otp_hash TEXT NOT NULL,expires_at INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL CHECK(state IN ('sending','sent','failed','verified')),verified_at INTEGER)"),
+  db.prepare("CREATE INDEX IF NOT EXISTS direct_reg_email_time_v2 ON direct_reg_sessions_v2(email,consent_at)"),
+  db.prepare("CREATE INDEX IF NOT EXISTS direct_reg_ip_time_v2 ON direct_reg_sessions_v2(ip_hash,consent_at)"),
+ ]);
+}
+async function handleHumanityDirectRegistration(request,env,action){
+ const reply=humanityRegistrationJSON,url=new URL(request.url);
+ if(url.hostname!==officialHost)return reply({error:"official-domain-required"},403);
+ if(!humanityDirectRegistrationApproved(env))return reply({error:"registration-closed"},503);
+ if(request.method!=="POST")return reply({error:"method-not-allowed"},405);
+ if(request.headers.get("Origin")!==url.origin||request.headers.get("Sec-Fetch-Site")==="cross-site")return reply({error:"origin"},403);
+ if(!env.DB||!env.RESEND_API_KEY||!env.TURNSTILE_SECRET_KEY)return reply({error:"configuration"},503);
+ const form=await smallForm(request);
+ if(!form)return reply({error:"invalid-form"},400);
+ const check=await verifyTurnstile(request,env,form.get("cf-turnstile-response")||"",action==="start"?"commercial_start":"commercial_verify");
+ if(!check.ok)return reply({error:"challenge"},403);
+ const db=env.DB,now=Math.floor(Date.now()/1000),secret=env.HUMANITY_REGISTRATION_SECRET,terms=String(env.HUMANITY_TERMS_VERSION);
+ try{
+  await humanityDirectRegistrationSchema(db);
+  if(action==="start"){
+   const fields=humanityCommercialFields(form,terms);
+   if(!fields)return reply({error:"invalid-fields-or-consent"},400);
+   const ip=request.headers.get("CF-Connecting-IP");
+   if(!ip)return reply({error:"network-identity-unavailable"},403);
+   const ipHash=await registrationDigest(secret,"ip-rate",ip),session=randomHex(32),sessionHash=await hashCode(session),draft=crypto.randomUUID(),code=registrationCode(),digest=await registrationDigest(secret,sessionHash,code);
+   // Retain transient session data for at most a day when new registrations occur.
+   // The operational retention and deletion schedule still requires approval.
+   await db.prepare("DELETE FROM direct_reg_sessions_v2 WHERE expires_at<?").bind(now-86400).run();
+   const claim=await db.prepare("INSERT INTO direct_reg_sessions_v2(session_hash,draft_id,email,name,country,message,lang,terms_version,consent_at,ip_hash,otp_hash,expires_at,state) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,'sending' WHERE (SELECT COUNT(*) FROM direct_reg_sessions_v2 WHERE email=? AND consent_at>=?)<3 AND (SELECT COUNT(*) FROM direct_reg_sessions_v2 WHERE ip_hash=? AND consent_at>=?)<10 AND (SELECT COUNT(*) FROM direct_reg_sessions_v2 WHERE consent_at>=?)<100").bind(sessionHash,draft,fields.email,fields.name,fields.country,fields.message,fields.lang,terms,now,ipHash,digest,now+900,fields.email,now-900,ipHash,now-900,now-3600).run();
+   if(Number(claim.meta?.changes)!==1)return reply({error:"rate-limit"},429);
+   let accepted=false;
+   try{
+    const res=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":"humanity-direct-reg-"+draft},redirect:"manual",signal:AbortSignal.timeout(10000),body:JSON.stringify({from:sender,to:[fields.email],subject:"The Book of Humanity - Email verification",text:fields.lang==="ar"?"رمز التحقق: "+code+" — صالح لمدة 15 دقيقة. لم يتم إنشاء فاتورة أو تحصيل أي مبلغ.":"Your verification code: "+code+" — valid for 15 minutes. No invoice or payment has been created."})});
+    accepted=res.ok;
+   }catch{}
+   await db.prepare("UPDATE direct_reg_sessions_v2 SET state=? WHERE session_hash=? AND state='sending'").bind(accepted?"sent":"failed",sessionHash).run();
+   if(!accepted)return reply({error:"email-unconfirmed"},502);
+   return reply({status:"verification-required",expires_in:900},200,session);
+  }
+  const cookie=(request.headers.get("Cookie")||"").match(/(?:^|;\s*)__Host-humanity_commercial=([a-f0-9]{64})(?:;|$)/),code=String(form.get("code")||"");
+  if(!cookie||!/^\d{8}$/.test(code))return reply({error:"invalid-verification"},400);
+  const hash=await hashCode(cookie[1]),digest=await registrationDigest(secret,hash,code);
+  await db.batch([
+   db.prepare("UPDATE direct_reg_sessions_v2 SET attempts=attempts+1,state=CASE WHEN otp_hash=? THEN 'verified' ELSE state END,verified_at=CASE WHEN otp_hash=? THEN ? ELSE verified_at END WHERE session_hash=? AND state='sent' AND expires_at>=? AND attempts<5 AND terms_version=?").bind(digest,digest,now,hash,now,terms),
+   db.prepare("INSERT OR IGNORE INTO direct_verified_drafts_v2(id,session_hash,email,name,country,message,lang,terms_version,consent_at,verified_at) SELECT draft_id,session_hash,email,name,country,message,lang,terms_version,consent_at*1000,verified_at*1000 FROM direct_reg_sessions_v2 WHERE session_hash=? AND state='verified' AND otp_hash=? AND expires_at>=? AND terms_version=?").bind(hash,digest,now,terms)
+  ]);
+  const row=await db.prepare("SELECT d.id FROM direct_verified_drafts_v2 d JOIN direct_reg_sessions_v2 s ON s.session_hash=d.session_hash WHERE d.session_hash=? AND s.otp_hash=? AND s.expires_at>=? AND d.terms_version=?").bind(hash,digest,now,terms).first();
+  if(!row)return reply({error:"verification-failed"},403);
+  return reply({status:"verified-awaiting-checkout",draft_id:row.id,checkout_enabled:false});
+ }catch{return reply({error:"registration-unavailable"},503)}
+}
+
+
 // Server-rendered registration flow using the commercial registration backend.
 // It is deliberately inaccessible until final bilingual terms and launch approval are configured.
 function humanityRegistrationUI(env,lang,step="start",message="",status=200,draftId="",cookie=""){
@@ -2055,8 +2114,8 @@ export default {
     if (path === "/register/verify") return humanityRegistrationWeb(request,env,"verify");
     if (path === "/api/commercial-checkout/create") return handleHumanityCommercialCheckout(request,env,"create");
     if (path === "/api/commercial-checkout/status") return handleHumanityCommercialCheckout(request,env,"status");
-    if (path === "/api/commercial-registration/start") return handleHumanityCommercialRegistration(request,env,"start");
-    if (path === "/api/commercial-registration/verify") return handleHumanityCommercialRegistration(request,env,"verify");
+    if (path === "/api/commercial-registration/start") return humanityDirectRegistrationApproved(env)?handleHumanityDirectRegistration(request,env,"start"):handleHumanityCommercialRegistration(request,env,"start");
+    if (path === "/api/commercial-registration/verify") return humanityDirectRegistrationApproved(env)?handleHumanityDirectRegistration(request,env,"verify"):handleHumanityCommercialRegistration(request,env,"verify");
     if (path === "/wallet-pilot.js" && request.method==="GET" && new URL(request.url).hostname===officialHost) return new Response(walletPilotJS,{headers:{"Content-Type":"application/javascript; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     if (path === "/api/status" && ["GET", "HEAD"].includes(request.method)) {
       let databaseReady = false;
