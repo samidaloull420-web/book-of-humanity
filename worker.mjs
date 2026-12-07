@@ -3,8 +3,13 @@ export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
     if (path === "/api/status" && ["GET", "HEAD"].includes(request.method)) {
+      let databaseReady = false;
+      try {
+        const result = await env.DB.prepare("SELECT COUNT(*) AS total FROM sqlite_schema WHERE type = 'table' AND name IN ('orders', 'payments', 'pages', 'mail_outbox')").first();
+        databaseReady = Number(result?.total) === 4;
+      } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.3", mode: "preview", checkoutEnabled: false
+        service: "book-of-humanity", version: "0.4", mode: "preview", checkoutEnabled: false, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
