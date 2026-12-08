@@ -1,3 +1,4 @@
+import {initOwnerKucoin,createOwnerKucoin,matchOwnerKucoin,confirmOwnerKucoin} from "./owner-kucoin.mjs";
 import {initOwnerTransfer,createOwnerTransfer,matchOwnerTransfer,confirmOwnerTransfer} from "./owner-transfer.mjs";
 import {initEditionAccess,grantEditionAccess,buyerEditionPage} from "./edition-access.mjs";
 import {initEdition,createEditionCandidate,editionPage,sealEdition,revokeEdition} from "./shared-edition.mjs";
@@ -249,5 +250,19 @@ test("owner transfer diagnostic is isolated, requires exact amount sender and wi
  assert.equal(await confirmOwnerTransfer(db,row,receipt,tx,at),true);
  assert.equal(await confirmOwnerTransfer(db,row,receipt,tx,at),false);
  assert.equal((await createOwnerTransfer(db,sender,at)).state,"confirmed");
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM sqlite_schema WHERE name='shared_invoices_v3'").get().n,0);raw.close();
+});
+test("owner KuCoin diagnostic matches net incoming amount without asserting sender ownership and records only once",async()=>{
+ const {raw,db}=adapter();await initOwnerKucoin(db);
+ const row=await createOwnerKucoin(db,now),tx="e".repeat(64),sender="c".repeat(40),at=now+1000;
+ const receipt={id:tx,blockNumber:1,blockTimeStamp:at,receipt:{result:"SUCCESS"},log:[{address:"a614f803b6fd780986a42c78ec9c7f77e6ded13c",topics:["ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef","0".repeat(24)+sender,"0".repeat(24)+RECIPIENT],data:(2010000n).toString(16).padStart(64,"0")}]};
+ assert.equal(matchOwnerKucoin(row,receipt,tx).sender_hex,sender);
+ assert.equal(matchOwnerKucoin(row,{...receipt,blockTimeStamp:now-1},tx),null);
+ assert.equal(matchOwnerKucoin(row,{...receipt,blockTimeStamp:row.expires_at+1},tx),null);
+ assert.equal(matchOwnerKucoin(row,{...receipt,log:[{...receipt.log[0],data:(2000000n).toString(16).padStart(64,"0")}]},tx),null);
+ assert.equal(await confirmOwnerKucoin(db,row,receipt,tx,"",at),false);
+ assert.equal(await confirmOwnerKucoin(db,row,receipt,tx,"withdrawal-fixture",at),true);
+ assert.equal(await confirmOwnerKucoin(db,row,receipt,tx,"withdrawal-fixture",at),false);
+ assert.equal((await createOwnerKucoin(db,at)).state,"confirmed");
  assert.equal(raw.prepare("SELECT COUNT(*) n FROM sqlite_schema WHERE name='shared_invoices_v3'").get().n,0);raw.close();
 });
