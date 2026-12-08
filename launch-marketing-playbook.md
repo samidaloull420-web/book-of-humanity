@@ -9,6 +9,10 @@ Status: creative package ready for review; do not advertise active sales until t
 
 An original collective work assembled from approved human messages, with one designated master edition intended for auction. A participant receives personalized digital documents and shared edition access, not ownership, investment returns, or auction proceeds. No auction house, record, attendance, buyer or price is confirmed.
 
+## Pricing communication
+Planned launch price: 10 USDT on day 1, increasing 1 USDT per UTC day to 39 USDT on day 30. Disclose exact invoice amount and separate wallet/exchange fees. Do not announce a start date or claim sales are live before actual approval.
+السعر المخطط: 10 USDT في اليوم الأول، وزيادة 1 USDT يومياً حتى 39 USDT في اليوم الثلاثين. تُعرض قيمة الفاتورة النهائية والرسوم بوضوح.
+
 ## Campaign creative
 ### 30-second vertical video (EN)
 0–3s: Black screen, gold ink: “What if the world could keep one sentence from you?”

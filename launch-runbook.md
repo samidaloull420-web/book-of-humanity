@@ -15,6 +15,9 @@ Public preview includes private browser editor, local watermarked PNG export, On
 - Load/cost: Cloudflare D1, Browser Rendering, Resend, TronGrid provider quotas and throughput with expected launch volume. Run load and recovery tests; current isolated tests do not demonstrate production throughput.
 - Confirm launch day and midnight UTC boundary, 30-day final deadline, publication schedule. Do not start price clock before all commercial acceptance criteria are satisfied.
 
+## Pricing revision — v15
+Base prices: 10 USDT on day 1, +1 each UTC day, 39 USDT on day 30. Shared-wallet invoices may have a disclosed precision-based discount of up to 0.10 USDT; the exact net quote must be displayed. Fees are separate. Versioned commercial tables preserve older staging tables; any existing legacy commercial records block initialization pending explicit migration/review. Historical owner diagnostics remain unchanged. No campaign start or commercial gates are enabled by this revision.
+
 ## Operational responsibility
 Engineering work can be staged in GitHub without credentials. Owner supplies legally required facts, confirms registration and payment-provider approval, approves final terms, confirms actual receiving wallet and performs controlled payment where permitted. Never post secret tokens, seed phrases or private keys in chat or source code. Cloudflare production settings and actual on-site behavior must be verified independently; GitHub success alone is not proof of deployment.
 
