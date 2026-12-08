@@ -1932,7 +1932,8 @@ async function handleHumanitySharedCheckout(request,env,action){
    invoice=await db.prepare("SELECT * FROM shared_invoices_v16 WHERE id=?").bind(draft.id).first();
   }else if(!["create","status"].includes(action))return reply({error:"invalid-action"},400);
   const proof=await db.prepare("SELECT 1 AS ok FROM shared_wallet_proofs_v16 WHERE invoice_id=?").bind(draft.id).first();
-  return reply({status:invoice.state,amount_usdt:sharedFormatAmount(invoice.amount),network:"TRC20",expires_utc:new Date(invoice.expires_at).toISOString(),wallet_verified:!!proof,exchange_review_required:!proof,payment_instructions_enabled:false});
+  const paymentReady=invoice.state==="waiting"&&invoice.expires_at>now&&humanitySharedCheckoutApproved(env)&&humanitySharedFulfillmentApproved(env)&&humanitySharedReconcileApproved(env)&&(!!proof||(humanityExchangeReviewApproved(env)&&humanityReceiptIntakeApproved(env)));
+  return reply({status:invoice.state,amount_usdt:sharedFormatAmount(invoice.amount),network:"TRC20",expires_utc:new Date(invoice.expires_at).toISOString(),wallet_verified:!!proof,exchange_review_required:!proof,payment_instructions_enabled:paymentReady,payment_address:paymentReady?await base58TronAddress(recipientHex):null});
  }catch{return reply({error:"checkout-unavailable"},503)}
 }
 
@@ -2003,14 +2004,15 @@ async function humanitySharedCheckoutWeb(request,env,action="view"){
   const result=await handleHumanitySharedCheckout(request,env,action);data=await result.json();
   if(!result.ok)return page(notice+'<p role="alert">'+t("Request unavailable or invalid. No payment has been authorized. Return to registration if your session expired.","الطلب غير متاح أو غير صالح. لم يعتمد أي دفع. أعد التسجيل إذا انتهت الجلسة.")+'</p><a href="/register?lang='+lang+'">'+t("Registration","التسجيل")+'</a>',result.status);
  }
- let out=notice;
+ let out=data?.payment_instructions_enabled?"":notice;
  if(data?.message){
   out+='<article><h2>'+t("Wallet ownership challenge","رسالة إثبات ملكية المحفظة")+'</h2><p>'+t("Sign this message only, not a transaction. Never share your recovery phrase or private key.","وقّع هذه الرسالة فقط لا معاملة مالية. لا تشارك عبارة الاسترداد أو المفتاح الخاص.")+'</p><pre dir="ltr">'+esc(data.message)+'</pre></article>'+form("prove",field("signature",t("Message signature","توقيع الرسالة"),132),t("Verify signature","تحقق من التوقيع"));
  }else if(data?.amount_usdt){
   out+='<article><p>'+t("Invoice amount","مبلغ الفاتورة")+': <b dir="ltr">'+esc(data.amount_usdt)+' USDT</b></p><p>'+t("Status","الحالة")+': '+esc(data.status)+'</p><p>'+t("Expires UTC","تنتهي بتوقيت UTC")+': '+esc(data.expires_utc)+'</p></article>';
+  if(data.payment_instructions_enabled&&data.payment_address)out+='<article><h2>'+t("Payment details","بيانات الدفع")+'</h2><p>'+t("Network: TRON (TRC20) only. Transfer the exact net invoice amount once; wallet or exchange fees are separate. Do not pay after expiry. Check the recipient address in your wallet.","الشبكة TRON (TRC20) فقط. حوّل صافي مبلغ الفاتورة المحدد مرة واحدة؛ رسوم المحفظة أو المنصة منفصلة. لا تدفع بعد انتهاء الصلاحية وتحقق من عنوان المستلم.")+'</p><p dir="ltr" style="overflow-wrap:anywhere">'+esc(data.payment_address)+'</p><p>'+t("An exchange withdrawal requires independent review before credit.","يتطلب السحب من منصة تداول مراجعة مستقلة قبل اعتماد الدفعة.")+'</p></article>';
   if(data.status==="waiting"&&!data.wallet_verified)out+=form("challenge",field("sender",t("Personal sending wallet address","عنوان محفظة الإرسال الشخصية"),34),t("Request ownership message","طلب رسالة إثبات الملكية"));
   if(humanityReceiptIntakeApproved(env))out+='<form method="post" enctype="multipart/form-data" action="/receipt-intake?lang='+lang+'">'+field("txid",t("Transaction ID","رقم المعاملة"),64)+'<label>'+t("Exchange name (optional for personal wallets)","اسم منصة التداول (اختياري للمحافظ الشخصية)")+'<input name="provider" maxlength="40"></label><label>'+t("Exchange withdrawal reference","مرجع السحب من المنصة")+'<input name="withdrawal_ref" maxlength="128" dir="ltr"></label><label>'+t("Receipt image, JPEG or PNG, max 400 KB. Hide unrelated personal details.","صورة إيصال JPEG أو PNG بحد أقصى 400 كيلوبايت. أخفِ البيانات الشخصية غير اللازمة.")+'<input type="file" name="receipt" accept="image/png,image/jpeg" required></label>'+checkoutChallenge("receipt_intake")+'<button>'+t("Submit receipt for review","إرسال الإيصال للمراجعة")+'</button></form>';
-  out+=form("confirm",field("txid",t("Transaction reference (if already sent in error)","رقم المعاملة إن أرسلت سابقاً بالخطأ"),64),t("Check existing receipt","فحص إيصال موجود"));
+  out+=form("confirm",field("txid",t("Transaction ID (TXID)","رقم المعاملة (TXID)"),64),t("Check existing receipt","فحص إيصال موجود"));
   out+=form("exchange",field("txid",t("Transaction ID","رقم المعاملة"),64)+field("provider",t("Exchange name","اسم منصة التداول"),40)+field("withdrawal_ref",t("Withdrawal reference","مرجع السحب"),128),t("Request review, not automatic credit","طلب مراجعة لا اعتماد آلي"));
  }else if(data?.status){out+='<p>'+t("Request recorded. Refresh invoice status.","تم تسجيل الطلب. حدّث حالة الفاتورة.")+'</p>';}
  else out+=form("create",'<label>'+t("Supported decimal precision","عدد المنازل العشرية المدعومة")+'<select name="precision"><option>6</option><option>5</option><option>4</option><option>3</option><option>2</option></select></label><label><input type="checkbox" name="confirm" value="yes" required> '+t("I understand no payment is authorized yet.","أفهم أن الدفع لم يعتمد بعد.")+'</label>'+checkoutChallenge("commercial_invoice"),t("Prepare invoice","تجهيز الفاتورة"));
@@ -2343,7 +2345,8 @@ async function humanityExchangeReviewAdmin(request,env){
   }
   const rows=await exchangeReviewQueue(env.DB);
   const body=rows.map(r=>'<article><p>الفاتورة: <b dir="ltr">'+esc(r.invoice_id)+'</b></p><p>المنصة: '+esc(r.provider)+'</p><p>مرجع السحب: <b dir="ltr">'+esc(r.withdrawal_ref)+'</b></p><p>المعاملة: <b dir="ltr">'+esc(r.txid)+'</b></p><p>سجل التحويل المطابق: <b dir="ltr">'+esc(r.event_id||"not matched")+'</b></p><p>الحالة: '+esc(r.invoice_state)+'</p></article>').join("");
-  return pilotPage('<h2>طلبات مراجعة المنصات</h2><p>'+esc(result)+'</p><p>عدد الطلبات المعروضة: '+rows.length+' (حد العرض 30). لا يُثبت رقم المعاملة أو صورة الشاشة ملكية الدفعة. الاعتماد التجاري مغلق.</p>'+body+formHTML);
+  const approvalForm=humanityExchangeReviewApproved(env)?'<form method="post" action="/exchange-review-admin">'+ownerField+'<input type="hidden" name="action" value="approve"><label>مرجع الفاتورة<input name="invoice" dir="ltr" maxlength="36" required></label><label>مرجع سجل التحويل (TXID:index)<input name="event" dir="ltr" maxlength="73" required></label><label>بصمة SHA-256 لدليل السحب الذي جرى التحقق منه من مصدر مستقل<input name="digest" dir="ltr" minlength="64" maxlength="64" required></label><label><input type="checkbox" name="independent_evidence" value="verified" required> تحققت من الدليل من مصدر مستقل، وليس من صورة إيصال أو رقم معاملة فقط، ومن ارتباطه بصاحب الفاتورة.</label><button>اعتماد الدفعة المطابقة مرة واحدة</button></form>':"<p>اعتماد الدفعات التجارية مغلق.</p>";
+  return pilotPage('<h2>طلبات مراجعة المنصات</h2><p>'+esc(result)+'</p><p>عدد الطلبات المعروضة: '+rows.length+' (حد العرض 30). لا يُثبت رقم المعاملة أو صورة الشاشة ملكية الدفعة.</p>'+body+formHTML+approvalForm);
  }catch{return pilotPage("تعذر عرض طلبات المراجعة.",503)}
 }
 
