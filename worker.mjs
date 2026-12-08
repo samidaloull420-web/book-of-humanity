@@ -1,3 +1,4 @@
+import {initOwnerTransfer,createOwnerTransfer,confirmOwnerTransfer} from "./owner-transfer.mjs";
 import {initEditionAccess,grantEditionAccess,buyerEditionPage} from "./edition-access.mjs";
 import {initEdition,createEditionCandidate,editionPage,sealEdition,revokeEdition} from "./shared-edition.mjs";
 import {MAX_RECEIPT_BYTES,receiptType,initReceiptIntake,submitReceipt,receiptQueue,claimReceiptAlert,finishReceiptAlert} from "./receipt-intake.mjs";
@@ -2548,6 +2549,50 @@ async function humanityEditionAdmin(request,env){
  }catch{return pilotPage("تعذر إدارة النسخة.",503)}
 }
 
+// Private personal-transfer diagnostic; not a purchase, no customer funds or sale.
+async function humanityOwnerTransfer(request,env){
+ const url=new URL(request.url);
+ if(url.hostname!==officialHost)return new Response("Official domain required",{status:403});
+ const buttons='<form method="post" action="/owner-transfer-test">'+ownerField+'<button name="action" value="status">عرض حالة الاختبار</button><p></p><label><input type="checkbox" name="own" value="yes"> أؤكد أنني أتحكم في المحفظتين وأن تحويل المال بينهما مشروع ومسموح لي، وأتحمل رسوم الشبكة.</label><button name="action" value="create">إنشاء اختبار تحويل شخصي واحد</button><p></p><label>رقم المعاملة TXID<input name="txid" dir="ltr" maxlength="64"></label><button name="action" value="confirm">التحقق من المعاملة المؤكدة</button><p></p><button name="action" value="mail">إرسال نموذج الوثائق بعد التحقق</button></form>';
+ const view=(body,status=200)=>pilotPage('<h2>اختبار تحويل شخصي حقيقي للمالك فقط</h2><p>لا يُعد هذا شراءً أو إيراداً أو تفعيل بيع. لا ترسل أي مبلغ قبل ظهور بيانات الاختبار الموثقة، ولا تستخدم محفظة لا تملكها أو منصة تداول. لا تشارك مفتاحاً خاصاً أو كلمات استرداد.</p>'+body+buttons,status);
+ if(request.method==="GET")return view("");
+ if(request.method!=="POST"||request.headers.get("Origin")!==url.origin||request.headers.get("Sec-Fetch-Site")==="cross-site")return view("طلب غير صالح",403);
+ const form=await smallForm(request),token=form?.get("token")||"";
+ if(!env.DB||!env.MAIL_TEST_TOKEN||env.MAIL_TEST_TOKEN.length<24||token.length>200||!await tokenMatches(token,env.MAIL_TEST_TOKEN))return view("رمز غير صحيح أو إعداد غير مكتمل",403);
+ try{
+  const db=env.DB,now=Date.now(),action=String(form.get("action")||"status");await initOwnerTransfer(db);
+  let row=await db.prepare("SELECT * FROM owner_transfer_v13 WHERE id=1").first(),msg="";
+  if(action==="create"){
+   if(form.get("own")!=="yes"||!env.TRON_GRID_API_KEY||!env.BROWSER||!env.RESEND_API_KEY||!env.MAIL_TEST_TO)return view("يلزم تأكيد الملكية والمشروعية واكتمال إعدادات الاختبار.",409);
+   const w=await db.prepare("SELECT w.sender_hex,w.claimed_address FROM wallet_proof_demo_v2 w JOIN checkout_pilot p ON p.order_ref=w.order_ref WHERE p.id=? AND p.state='verified' AND w.state='verified'").bind(pilotId).first();
+   if(!w||!/^[0-9a-f]{40}$/.test(w.sender_hex)||w.sender_hex===recipientHex||await base58TronAddress(w.sender_hex)!==w.claimed_address)return view("يلزم إثبات ملكية محفظة إرسال منفصلة أولاً. <a href='/wallet-proof-test'>اختبار المحفظة</a>",409);
+   row=await createOwnerTransfer(db,w.sender_hex,now);
+  }else if(action==="confirm"){
+   const txid=String(form.get("txid")||"").trim().toLowerCase();
+   if(!row||!hex64(txid))return view("لا يوجد اختبار أو رقم معاملة صالح.",400);
+   if(row.state==="waiting"){
+    const receipt=await fetchSolidReceipt(txid,env);
+    msg=await confirmOwnerTransfer(db,row,receipt,txid,now)?"تم التحقق من التحويل الشخصي على الشبكة.":"لم تتطابق المعاملة المؤكدة مع الاختبار. لا ترسل مبلغاً آخر.";
+   }else msg="سبق تسجيل نتيجة لهذا الاختبار. لا تكرر التحويل.";
+  }else if(action==="mail"){
+   const claim=await db.prepare("UPDATE owner_transfer_v13 SET state='rendering',updated_at=? WHERE id=1 AND state IN ('confirmed','render_error')").bind(now).run();
+   if(Number(claim.meta?.changes)!==1)return view("لا يوجد تحويل مؤكد جاهز للإرسال، أو سبق الإرسال.",409);
+   let pdf;
+   try{pdf=await humanityBrowserPDF(env,"bundle","ar");}catch{await db.prepare("UPDATE owner_transfer_v13 SET state='render_error' WHERE id=1 AND state='rendering'").run();return view("تعذر إنشاء الملف. لا تعاود التحويل.",503);}
+   const send=await db.prepare("UPDATE owner_transfer_v13 SET state='sending',updated_at=? WHERE id=1 AND state='rendering'").bind(Date.now()).run();
+   if(Number(send.meta?.changes)!==1)return view("تعذر حجز الإرسال.",409);
+   let state="unknown";
+   try{const res=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":"humanity-owner-transfer-v13"},redirect:"manual",signal:AbortSignal.timeout(20000),body:JSON.stringify({from:sender,to:[env.MAIL_TEST_TO],subject:"Humanity owner transfer diagnostic - verified network receipt",text:"Private owner transfer verified. Sample documents only. Not a purchase or revenue.",attachments:[{filename:"Humanity-TEST-owner-transfer.pdf",content:pdf.content}]})});let j=null;try{j=await res.json()}catch{}if(res.ok&&typeof j?.id==="string")state="accepted";else if(res.status>=400&&res.status<500&&res.status!==408&&res.status!==429)state="review";}catch{}
+   await db.prepare("UPDATE owner_transfer_v13 SET state=?,updated_at=? WHERE id=1 AND state='sending'").bind(state,Date.now()).run();
+   msg="نتيجة الإرسال: "+state+". راجع بريد المشروع. لا تكرر التحويل.";
+  }else if(action!=="status")return view("طلب غير صالح",400);
+  row=await db.prepare("SELECT * FROM owner_transfer_v13 WHERE id=1").first();
+  if(!row)return view("لم يُنشأ اختبار.");
+  const instructions=row.state==="waiting"&&row.expires_at>now?'<article><p>المبلغ الصافي المحدد للاختبار: 1 USDT عبر TRC20 فقط.</p><p>محفظة الإرسال الموثقة: <span dir="ltr">'+esc(await base58TronAddress(row.sender_hex))+'</span></p><p>محفظة الاستقبال: <span dir="ltr">'+esc(await base58TronAddress(recipientHex))+'</span></p><p>تحقق من العنوانين والمبلغ والرسوم داخل محفظتك قبل اتخاذ قرارك. بعد تحويل واحد فقط أدخل TXID. لا تستخدم منصة تداول أو تعاود التحويل.</p><p>تنتهي الصلاحية UTC: '+esc(new Date(row.expires_at).toISOString())+'</p></article>':"<p>لا تحول أي مبلغ لهذا الاختبار الآن.</p>";
+  return view('<p>'+esc(msg)+'</p><p>الحالة: '+esc(row.state)+'</p>'+instructions+(row.txid?'<p dir="ltr">'+esc(row.txid)+'</p>':""));
+ }catch{return view("تعذر إكمال التحقق. لا تحول مبلغاً آخر.",503)}
+}
+
 async function handleHumanityLaunchAdmin(request,env){
  const url=new URL(request.url);
  if(url.hostname!==officialHost)return new Response("Official domain required",{status:403});
@@ -2628,6 +2673,7 @@ export default {
     if (path === npIPNPath) return handleNPIPN(request,env);
     if (path === "/api/campaign") return humanityCampaignInfo(request,env);
     if (path === "/launch-admin") return handleHumanityLaunchAdmin(request,env);
+    if(path==="/owner-transfer-test")return humanityOwnerTransfer(request,env);
     if(path==="/edition-admin")return humanityEditionAdmin(request,env);
     if(path==="/shared-edition")return humanityBuyerEdition(request,env);
     if(path==="/editorial-admin")return humanityEditorialAdmin(request,env);
