@@ -1,3 +1,4 @@
+import {initEditionAccess,grantEditionAccess,buyerEditionPage} from "./edition-access.mjs";
 import {initEdition,createEditionCandidate,editionPage,sealEdition,revokeEdition} from "./shared-edition.mjs";
 import {initReceiptIntake,submitReceipt,receiptQueue,claimReceiptAlert,finishReceiptAlert,receiptType} from "./receipt-intake.mjs";
 import {initRecovery,reserveRecovery,markRecoverySent,consumeRecovery} from "./document-recovery.mjs";
@@ -208,4 +209,29 @@ test("private edition candidate includes only reviewed paid entries, cannot seal
  assert.match(await sealEdition(db,id2),/^[0-9a-f]{64}$/);
  assert.equal(await sealEdition(db,id2),null);assert.equal(await revokeEdition(db,id2),true);
  assert.equal((await editionPage(db,{id:id2})).entries.length,0);raw.close();
+});
+test("buyer edition access requires one-time verified recovery and sealed edition; expires and respects revocation",async()=>{
+ const {raw,db}=adapter();await initDirectLedger(db);await initShared(db);await initEditorial(db);await initEdition(db);await initRecovery(db);await initEditionAccess(db);
+ const a=await make(db,1),sender="b".repeat(40),id=uuid(99),token="a".repeat(64);
+ await createSharedChallenge(db,a.id,sender,"1".repeat(64),now+100);await verifySharedChallenge(db,a.id,sig,async()=>sender,hash,now+200);await recordSharedEvent(db,event(a,"a".repeat(64),sender),now+3000);
+ await db.prepare("INSERT INTO shared_document_archive_v3(invoice_id,pdf_base64,created_at) VALUES(?,?,?)").bind(a.id,"fixture-pdf",now+3001).run();
+ await db.prepare("UPDATE shared_delivery_v3 SET state='accepted' WHERE invoice_id=?").bind(a.id).run();
+ const recovery={id:"1".repeat(64),invoiceId:a.id,email:"demo@example.invalid",codeHash:"2".repeat(64),ipHash:"3".repeat(64),now:now+4000};
+ assert.ok(await reserveRecovery(db,recovery));await markRecoverySent(db,recovery.id,true);
+ const grant={id:token,recoveryId:recovery.id,codeHash:recovery.codeHash,now:now+5000};
+ assert.equal(await grantEditionAccess(db,grant),false);
+ assert.ok(await consumeRecovery(db,{id:recovery.id,codeHash:recovery.codeHash,now:now+5000}));
+ assert.equal(await grantEditionAccess(db,{...grant,codeHash:"f".repeat(64)}),false);
+ assert.equal(await grantEditionAccess(db,grant),true);assert.equal(await grantEditionAccess(db,{...grant,id:"e".repeat(64)}),false);
+ assert.equal(await buyerEditionPage(db,{id:"f".repeat(64),now:now+6000}),null);
+ assert.equal((await buyerEditionPage(db,{id:token,now:now+6000})).state,"not-released");
+ await decideEditorial(db,{invoiceId:a.id,state:"approved",reasonCode:"reviewed",now:now+6000});
+ assert.equal(await createEditionCandidate(db,{id,campaignEnd:now,now:now+6001}),true);
+ assert.equal((await buyerEditionPage(db,{id:token,now:now+6002})).state,"not-released");
+ assert.ok(await sealEdition(db,id));
+ const page=await buyerEditionPage(db,{id:token,now:now+7000});assert.equal(page.state,"available");assert.equal(page.entries.length,1);assert.deepEqual(Object.keys(page.entries[0]).sort(),["country","lang","message","name","position"]);
+ assert.equal(await buyerEditionPage(db,{id:token,now:now+1805001}),null);
+ await db.prepare("UPDATE shared_delivery_v3 SET state='hold' WHERE invoice_id=?").bind(a.id).run();assert.equal(await buyerEditionPage(db,{id:token,now:now+8000}),null);
+ await db.prepare("UPDATE shared_delivery_v3 SET state='accepted' WHERE invoice_id=?").bind(a.id).run();assert.equal(await revokeEdition(db,id),true);
+ assert.equal((await buyerEditionPage(db,{id:token,now:now+9000})).state,"not-released");raw.close();
 });

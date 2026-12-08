@@ -1,3 +1,4 @@
+import {initEditionAccess,grantEditionAccess,buyerEditionPage} from "./edition-access.mjs";
 import {initEdition,createEditionCandidate,editionPage,sealEdition,revokeEdition} from "./shared-edition.mjs";
 import {MAX_RECEIPT_BYTES,receiptType,initReceiptIntake,submitReceipt,receiptQueue,claimReceiptAlert,finishReceiptAlert} from "./receipt-intake.mjs";
 import {initRecovery,reserveRecovery,markRecoverySent,consumeRecovery} from "./document-recovery.mjs";
@@ -2345,6 +2346,25 @@ async function humanityExchangeReviewAdmin(request,env){
 }
 
 // Staged authenticated document recovery, independent of checkout and mail delivery state.
+// Buyer reading is separately gated until terms, edition release and delivery are approved.
+function humanityEditionAccessApproved(env){return false;}
+async function humanityBuyerEdition(request,env){
+ const url=new URL(request.url),ar=url.searchParams.get("lang")==="ar",lang=ar?"ar":"en",t=(en,a)=>esc(ar?a:en);
+ const page=(body,status=200)=>new Response(request.method==="HEAD"?null:'<!doctype html><html lang="'+lang+'" dir="'+(ar?"rtl":"ltr")+'"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>The Book of Humanity</title><style>body{margin:0;background:#10151e;color:#f8f1e0;font:16px/1.7 system-ui}main{max-width:760px;margin:auto;padding:24px}h1,h2,a{color:#e5ca91}article{border-bottom:1px solid #b99a60;padding:22px 0;overflow-wrap:anywhere}article p{white-space:pre-wrap}</style><main><h1>'+t("The Book of Humanity — Shared edition","كتاب البشرية — الإصدار المشترك")+'</h1>'+body+'<p><a href="/documents?lang='+lang+'">'+t("Verify purchase email","تحقق من بريد الشراء")+'</a></p></main></html>',{status,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY","X-Robots-Tag":"noindex,nofollow","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"}});
+ if(url.hostname!==officialHost)return page("",403);
+ if(!humanityEditionAccessApproved(env))return page(t("Shared edition access is not open yet.","إتاحة الإصدار المشترك لم تبدأ بعد."),503);
+ if(!["GET","HEAD"].includes(request.method))return page("",405);
+ const cookie=(request.headers.get("Cookie")||"").match(/(?:^|;\s*)__Host-humanity_edition=([a-f0-9]{64})(?:;|$)/);
+ if(!cookie)return page(t("Verify your purchase email first.","تحقق من بريد الشراء أولاً."),403);
+ try{
+  const db=env.DB;await initEdition(db);await initEditionAccess(db);
+  const p=await buyerEditionPage(db,{id:await hashCode(cookie[1]),after:Number(url.searchParams.get("after")||0)});
+  if(!p)return page(t("Access expired or unavailable.","انتهت صلاحية الوصول أو أنه غير متاح."),403);
+  if(p.state==="not-released")return page(t("The shared edition has not been released.","لم يصدر الكتاب المشترك بعد."));
+  return page('<p>'+t("Total entries: ","عدد المشاركات: ")+p.total+'</p>'+p.entries.map(e=>'<article dir="auto"><h2>'+e.position+'. '+esc(e.name)+'</h2><p>'+esc(e.country)+'</p><p>'+esc(e.message)+'</p></article>').join("")+(p.next!==null?'<p><a href="/shared-edition?lang='+lang+'&after='+p.next+'">'+t("Next page","الصفحة التالية")+'</a></p>':"")+'<p><small>SHA-256: <span dir="ltr" style="overflow-wrap:anywhere">'+esc(p.sha256)+'</span></small></p>');
+ }catch{return page(t("Temporarily unavailable.","غير متاح مؤقتاً."),503)}
+}
+
 function humanityDocumentRecoveryApproved(env){return false;}
 async function humanityDocumentRecovery(request,env,action="view"){
  const url=new URL(request.url),lang=url.searchParams.get("lang")==="ar"?"ar":"en",ar=lang==="ar",t=(en,a)=>esc(ar?a:en);
@@ -2354,7 +2374,7 @@ async function humanityDocumentRecovery(request,env,action="view"){
   return new Response(request.method==="HEAD"?null:'<!doctype html><html lang="'+lang+'" dir="'+(ar?"rtl":"ltr")+'"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>The Book of Humanity | Documents</title><style>*{box-sizing:border-box}body{background:#10151e;color:#f8f1e0;font:16px/1.7 system-ui;margin:0}main{max-width:620px;margin:auto;padding:24px}h1,a{color:#e5ca91}label{display:block;margin:12px 0}input,button{display:block;width:100%;padding:12px;font:inherit;border-radius:8px}input{background:#18212d;color:white;border:1px solid #8090a0}button{background:#e5ca91;border:0;font-weight:700;margin-top:16px}</style><main><small>THE BOOK OF HUMANITY</small><h1>'+t("Recover your documents","استرجاع وثائقك")+'</h1>'+body+'<p><a href="/">'+t("Home","الرئيسية")+'</a></p></main></html>',{status,headers});
  };
  const startForm='<form method="post" action="/documents/start?lang='+lang+'"><label>'+t("Order reference","رقم مرجع الطلب")+'<input name="invoice" maxlength="36" dir="ltr" required></label><label>'+t("Verified purchase email","البريد الموثق للشراء")+'<input name="email" type="email" maxlength="254" dir="ltr" required></label>'+checkoutChallenge("document_recovery_start")+'<button>'+t("Request code","اطلب رمزاً")+'</button></form>';
- const verifyForm='<p>'+t("If this order is eligible, a code will be sent to its verified email. Check your inbox and spam folder.","إذا كان الطلب مؤهلاً، سيُرسل رمز إلى بريده الموثق. افحص الوارد والرسائل غير المرغوبة.")+'</p><form method="post" action="/documents/verify?lang='+lang+'"><label>'+t("Eight-digit code","رمز من ثمانية أرقام")+'<input name="code" pattern="[0-9]{8}" inputmode="numeric" maxlength="8" autocomplete="one-time-code" dir="ltr" required></label>'+checkoutChallenge("document_recovery_verify")+'<button>'+t("Download your PDF","تنزيل ملف PDF")+'</button></form>';
+ const verifyForm='<p>'+t("If this order is eligible, a code will be sent to its verified email. Check your inbox and spam folder.","إذا كان الطلب مؤهلاً، سيُرسل رمز إلى بريده الموثق. افحص الوارد والرسائل غير المرغوبة.")+'</p><form method="post" action="/documents/verify?lang='+lang+'"><label>'+t("Eight-digit code","رمز من ثمانية أرقام")+'<input name="code" pattern="[0-9]{8}" inputmode="numeric" maxlength="8" autocomplete="one-time-code" dir="ltr" required></label>'+checkoutChallenge("document_recovery_verify")+'<button>'+t("Download your PDF","تنزيل ملف PDF")+'</button>'+(humanityEditionAccessApproved(env)?'<button name="destination" value="edition">'+t("Read shared edition","قراءة الإصدار المشترك")+'</button>':"")+'</form>';
  if(url.hostname!==officialHost)return page(t("Official domain required.","استخدم النطاق الرسمي."),403);
  if(!humanityDocumentRecoveryApproved(env))return page(t("Document recovery is not open yet.","استرجاع الوثائق غير متاح بعد."),503);
  if(action==="view")return ["GET","HEAD"].includes(request.method)?page(startForm):page("",405);
@@ -2382,6 +2402,15 @@ async function humanityDocumentRecovery(request,env,action="view"){
   if(!cookie||!/^\d{8}$/.test(code))return page(verifyForm,403);
   const id=await hashCode(cookie[1]),codeHash=await registrationDigest(secret,"recovery:"+id,code),doc=await consumeRecovery(db,{id,codeHash,now});
   if(!doc)return page(t("Invalid, expired or unavailable code. Request a new code if needed.","رمز غير صالح أو منتهي أو غير متاح. اطلب رمزاً جديداً عند الحاجة.")+verifyForm,403);
+  if(form.get("destination")==="edition"){
+   if(!humanityEditionAccessApproved(env))return page(t("Shared edition access is not open yet.","إتاحة الإصدار المشترك لم تبدأ بعد."),503);
+   await initEditionAccess(db);const raw=randomHex(32),granted=await grantEditionAccess(db,{id:await hashCode(raw),recoveryId:id,codeHash,now});
+   if(!granted)return page(t("Request a new code.","اطلب رمزاً جديداً."),403);
+   const headers=new Headers({"Location":"/shared-edition?lang="+lang,"Cache-Control":"private, no-store","Referrer-Policy":"no-referrer"});
+   headers.append("Set-Cookie","__Host-humanity_edition="+raw+"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=1800");
+   headers.append("Set-Cookie","__Host-humanity_recovery=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0");
+   return new Response(null,{status:303,headers});
+  }
   const binary=atob(doc.pdf_base64),bytes=Uint8Array.from(binary,x=>x.charCodeAt(0));
   if(bytes.length<1024||bytes.length>1000000||String.fromCharCode(...bytes.slice(0,5))!=="%PDF-")throw Error("archive");
   return new Response(bytes,{headers:{"Content-Type":"application/pdf","Content-Disposition":'attachment; filename="Humanity-'+doc.invoice_id+'.pdf"',"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","X-Robots-Tag":"noindex,nofollow","Referrer-Policy":"no-referrer","Set-Cookie":"__Host-humanity_recovery=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0"}});
@@ -2548,6 +2577,8 @@ async function handleHumanityLaunchAdmin(request,env){
  try{wallet=await base58TronAddress(recipientHex)==="TXbk4xLduGjzcDdqg5iyVkzxrxbbA7hMV1"}catch{}
  try{await initReceiptIntake(env.DB);receiptSchema=true}catch{}
  try{await initRecovery(env.DB);recoverySchema=true}catch{}
+ let editionSchema=false;try{await initEdition(env.DB);await initEditionAccess(env.DB);editionSchema=true}catch{}
+ checks.push(["جداول النسخة المشتركة وإذن القراءة — إنشاء فقط",editionSchema]);
  checks.push(["جداول رفع الإيصالات الخاصة — إنشاء فقط",receiptSchema],["جداول استرجاع الوثائق — إنشاء فقط",recoverySchema]);
  tron=!!env.TRON_GRID_API_KEY;
  checks.push(["إنشاء جداول التسجيل والفواتير والتسليم الجديدة",schema],["جداول الفواتير المشتركة والمراجعة والتسليم",shared],["جداول تحرير الكتاب والتصدير",editorial],["جدول مؤشرات التسوية الدورية",scan],["مطابقة عنوان الاستقبال العام — لا يثبت السيطرة على الأموال",wallet],["مفتاح مزود قراءة شبكة TRON — وجوده فقط",tron]);
@@ -2598,6 +2629,7 @@ export default {
     if (path === "/api/campaign") return humanityCampaignInfo(request,env);
     if (path === "/launch-admin") return handleHumanityLaunchAdmin(request,env);
     if(path==="/edition-admin")return humanityEditionAdmin(request,env);
+    if(path==="/shared-edition")return humanityBuyerEdition(request,env);
     if(path==="/editorial-admin")return humanityEditorialAdmin(request,env);
     if(path==="/receipt-intake")return humanityReceiptIntake(request,env);
     if(path==="/receipt-review-admin")return humanityReceiptReviewAdmin(request,env);
