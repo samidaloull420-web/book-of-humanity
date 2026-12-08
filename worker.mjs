@@ -1,3 +1,4 @@
+import {initRecovery,reserveRecovery,markRecoverySent,consumeRecovery} from "./document-recovery.mjs";
 import {initExchangeReview,exchangeReviewQueue,approveExchangeReview} from "./exchange-review.mjs";
 import {initScan,scanOne} from "./shared-reconcile.mjs";
 import { initEditorial } from "./editorial.mjs";
@@ -2338,6 +2339,50 @@ async function humanityExchangeReviewAdmin(request,env){
  }catch{return pilotPage("تعذر عرض طلبات المراجعة.",503)}
 }
 
+// Staged authenticated document recovery, independent of checkout and mail delivery state.
+function humanityDocumentRecoveryApproved(env){return false;}
+async function humanityDocumentRecovery(request,env,action="view"){
+ const url=new URL(request.url),lang=url.searchParams.get("lang")==="ar"?"ar":"en",ar=lang==="ar",t=(en,a)=>esc(ar?a:en);
+ const page=(body,status=200,cookie="")=>{
+  const headers=new Headers({"Content-Type":"text/html; charset=utf-8","Cache-Control":"private, no-store","X-Frame-Options":"DENY","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Robots-Tag":"noindex,nofollow","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; script-src https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"});
+  if(cookie)headers.set("Set-Cookie","__Host-humanity_recovery="+cookie+"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=600");
+  return new Response(request.method==="HEAD"?null:'<!doctype html><html lang="'+lang+'" dir="'+(ar?"rtl":"ltr")+'"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>The Book of Humanity | Documents</title><style>*{box-sizing:border-box}body{background:#10151e;color:#f8f1e0;font:16px/1.7 system-ui;margin:0}main{max-width:620px;margin:auto;padding:24px}h1,a{color:#e5ca91}label{display:block;margin:12px 0}input,button{display:block;width:100%;padding:12px;font:inherit;border-radius:8px}input{background:#18212d;color:white;border:1px solid #8090a0}button{background:#e5ca91;border:0;font-weight:700;margin-top:16px}</style><main><small>THE BOOK OF HUMANITY</small><h1>'+t("Recover your documents","استرجاع وثائقك")+'</h1>'+body+'<p><a href="/">'+t("Home","الرئيسية")+'</a></p></main></html>',{status,headers});
+ };
+ const startForm='<form method="post" action="/documents/start?lang='+lang+'"><label>'+t("Order reference","رقم مرجع الطلب")+'<input name="invoice" maxlength="36" dir="ltr" required></label><label>'+t("Verified purchase email","البريد الموثق للشراء")+'<input name="email" type="email" maxlength="254" dir="ltr" required></label>'+checkoutChallenge("document_recovery_start")+'<button>'+t("Request code","اطلب رمزاً")+'</button></form>';
+ const verifyForm='<p>'+t("If this order is eligible, a code will be sent to its verified email. Check your inbox and spam folder.","إذا كان الطلب مؤهلاً، سيُرسل رمز إلى بريده الموثق. افحص الوارد والرسائل غير المرغوبة.")+'</p><form method="post" action="/documents/verify?lang='+lang+'"><label>'+t("Eight-digit code","رمز من ثمانية أرقام")+'<input name="code" pattern="[0-9]{8}" inputmode="numeric" maxlength="8" autocomplete="one-time-code" dir="ltr" required></label>'+checkoutChallenge("document_recovery_verify")+'<button>'+t("Download your PDF","تنزيل ملف PDF")+'</button></form>';
+ if(url.hostname!==officialHost)return page(t("Official domain required.","استخدم النطاق الرسمي."),403);
+ if(!humanityDocumentRecoveryApproved(env))return page(t("Document recovery is not open yet.","استرجاع الوثائق غير متاح بعد."),503);
+ if(action==="view")return ["GET","HEAD"].includes(request.method)?page(startForm):page("",405);
+ if(request.method!=="POST"||request.headers.get("Origin")!==url.origin||request.headers.get("Sec-Fetch-Site")==="cross-site")return page("",403);
+ if(!env.DB||!env.RESEND_API_KEY||String(env.HUMANITY_REGISTRATION_SECRET||"").length<32)return page(t("Temporarily unavailable.","غير متاح مؤقتاً."),503);
+ const form=await smallForm(request);if(!form)return page(startForm,400);
+ if(!(await verifyTurnstile(request,env,form.get("cf-turnstile-response")||"",action==="start"?"document_recovery_start":"document_recovery_verify")).ok)return page(t("Security check failed.","تعذر التحقق الأمني."),403);
+ const db=env.DB,secret=env.HUMANITY_REGISTRATION_SECRET,now=Date.now();
+ try{
+  await initDirectLedger(db);await initShared(db);await initRecovery(db);
+  if(action==="start"){
+   const invoiceId=String(form.get("invoice")||"").trim(),email=String(form.get("email")||"").trim().toLowerCase(),ip=request.headers.get("CF-Connecting-IP");
+   if(!ip)return page("",403);
+   const raw=randomHex(32),id=await hashCode(raw),code=registrationCode(),codeHash=await registrationDigest(secret,"recovery:"+id,code),ipHash=await registrationDigest(secret,"recovery-ip",ip);
+   let buyer=null;
+   if(uuidFormat.test(invoiceId)&&email.length<=254)buyer=await reserveRecovery(db,{id,invoiceId,email,codeHash,ipHash,now});
+   if(buyer){
+    let accepted=false;try{const res=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":"humanity-recovery-"+id},redirect:"error",signal:AbortSignal.timeout(10000),body:JSON.stringify({from:sender,to:[buyer.email],subject:"The Book of Humanity - Document recovery code",text:buyer.lang==="ar"?"رمز استرجاع الوثائق: "+code+" (صالح لمدة عشر دقائق).":"Document recovery code: "+code+" (valid for ten minutes)."})});accepted=res.ok;}catch{}
+    await markRecoverySent(db,id,accepted);
+   }
+   return page(verifyForm,200,raw);
+  }
+  if(action!=="verify")return page("",400);
+  const cookie=(request.headers.get("Cookie")||"").match(/(?:^|;\s*)__Host-humanity_recovery=([a-f0-9]{64})(?:;|$)/),code=String(form.get("code")||"");
+  if(!cookie||!/^\d{8}$/.test(code))return page(verifyForm,403);
+  const id=await hashCode(cookie[1]),codeHash=await registrationDigest(secret,"recovery:"+id,code),doc=await consumeRecovery(db,{id,codeHash,now});
+  if(!doc)return page(t("Invalid, expired or unavailable code. Request a new code if needed.","رمز غير صالح أو منتهي أو غير متاح. اطلب رمزاً جديداً عند الحاجة.")+verifyForm,403);
+  const binary=atob(doc.pdf_base64),bytes=Uint8Array.from(binary,x=>x.charCodeAt(0));
+  if(bytes.length<1024||bytes.length>1000000||String.fromCharCode(...bytes.slice(0,5))!=="%PDF-")throw Error("archive");
+  return new Response(bytes,{headers:{"Content-Type":"application/pdf","Content-Disposition":'attachment; filename="Humanity-'+doc.invoice_id+'.pdf"',"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","X-Robots-Tag":"noindex,nofollow","Referrer-Policy":"no-referrer","Set-Cookie":"__Host-humanity_recovery=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0"}});
+ }catch{return page(t("Temporarily unavailable.","غير متاح مؤقتاً."),503)}
+}
+
 async function handleHumanityLaunchAdmin(request,env){
  const url=new URL(request.url);
  if(url.hostname!==officialHost)return new Response("Official domain required",{status:403});
@@ -2413,6 +2458,8 @@ export default {
     if (path === npIPNPath) return handleNPIPN(request,env);
     if (path === "/api/campaign") return humanityCampaignInfo(request,env);
     if (path === "/launch-admin") return handleHumanityLaunchAdmin(request,env);
+    if(path==="/documents")return humanityDocumentRecovery(request,env);
+    if(path==="/documents/start"||path==="/documents/verify")return humanityDocumentRecovery(request,env,path.split("/").pop());
     if (path === "/exchange-review-admin") return humanityExchangeReviewAdmin(request,env);
     if (path === "/fulfillment-admin") return handleHumanityFulfillmentAdmin(request,env);
     if (path === "/shared-checkout") return humanitySharedCheckoutWeb(request,env);
