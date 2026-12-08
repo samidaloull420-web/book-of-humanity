@@ -1,3 +1,4 @@
+import {initScan,scanOne} from "./shared-reconcile.mjs";
 import { initEditorial } from "./editorial.mjs";
 import { initShared,reserveShared,capacity as sharedCapacity,formatAmount as sharedFormatAmount,createSharedChallenge,verifySharedChallenge,extractSharedEvents,recordSharedEvent,submitExchangeClaim } from "./shared-wallet.mjs";
 import { initDirectLedger,reserveDirectInvoice,bindDirectAddress,settleDirectReceipt } from "./direct-commerce.mjs";
@@ -2257,6 +2258,20 @@ async function humanitySharedFulfillNext(env){
  return state;
 }
 
+// Shared reconciliation remains hard closed until the commercial channel is approved.
+function humanitySharedReconcileApproved(env){return false;}
+async function humanitySharedReconcileNext(env){
+ if(!humanitySharedReconcileApproved(env))return "closed";
+ if(!env.DB||!env.TRON_GRID_API_KEY)return "configuration";
+ const start=Date.parse(env.HUMANITY_CAMPAIGN_START_UTC||"");
+ if(!Number.isSafeInteger(start)||start<0)return "configuration";
+ await initDirectLedger(env.DB);await initShared(env.DB);
+ return scanOne(env.DB,{start,leaseId:randomHex(32),fetchPage:async url=>{
+  const r=await fetch(url,{headers:{"TRON-PRO-API-KEY":env.TRON_GRID_API_KEY,"Accept":"application/json"},redirect:"error",signal:AbortSignal.timeout(10000)});
+  if(!r.ok)throw Error("index-unavailable");return r.json();
+ },fetchReceipt:txid=>fetchSolidReceipt(txid,env)});
+}
+
 // Reconcile already-created invoices independently of the sales switch.
 // Never create new invoices or move funds from this background handler.
 async function humanityReconcileOne(env){
@@ -2286,16 +2301,16 @@ async function handleHumanityLaunchAdmin(request,env){
  ["تفعيل التسجيل المباشر",humanityDirectRegistrationApproved(env)],
  ["تفعيل التحصيل بالمحفظة المشتركة",humanitySharedCheckoutApproved(env)],
  ["تفعيل تسليم الوثائق بالمحفظة المشتركة",humanitySharedFulfillmentApproved(env)],
- ["التسوية الدورية للمدفوعات — لم تعتمد بعد",false],
+ ["التسوية الدورية للمدفوعات — مبرمجة لكن لم تعتمد بعد",humanitySharedReconcileApproved(env)],
  ["إثبات دفعات منصات التداول — لا يزال للمراجعة",false],
  ["اختبار دورة شراء حقيقية واعتماد الإصدار المشترك — لم يكتملا",false]
  ];
- let schema=false,shared=false,editorial=false,wallet=false,tron=false;
+ let schema=false,shared=false,editorial=false,scan=false,wallet=false,tron=false;
  try{await humanityDirectRegistrationSchema(env.DB);schema=true}catch{}
- try{await initShared(env.DB);shared=true;await initEditorial(env.DB);editorial=true}catch{}
+ try{await initShared(env.DB);shared=true;await initEditorial(env.DB);editorial=true;await initScan(env.DB);scan=true}catch{}
  try{wallet=await base58TronAddress(recipientHex)==="TXbk4xLduGjzcDdqg5iyVkzxrxbbA7hMV1"}catch{}
  tron=!!env.TRON_GRID_API_KEY;
- checks.push(["إنشاء جداول التسجيل والفواتير والتسليم الجديدة",schema],["جداول الفواتير المشتركة والمراجعة والتسليم",shared],["جداول تحرير الكتاب والتصدير",editorial],["مطابقة عنوان الاستقبال العام — لا يثبت السيطرة على الأموال",wallet],["مفتاح مزود قراءة شبكة TRON — وجوده فقط",tron]);
+ checks.push(["إنشاء جداول التسجيل والفواتير والتسليم الجديدة",schema],["جداول الفواتير المشتركة والمراجعة والتسليم",shared],["جداول تحرير الكتاب والتصدير",editorial],["جدول مؤشرات التسوية الدورية",scan],["مطابقة عنوان الاستقبال العام — لا يثبت السيطرة على الأموال",wallet],["مفتاح مزود قراءة شبكة TRON — وجوده فقط",tron]);
  return pilotPage('<h2>جاهزية الإطلاق — فحص الإعدادات</h2><ul>'+checks.map(([label,ok])=>'<li>'+(ok?'✓ ':'✗ ')+esc(label)+'</li>').join("")+'</ul><p>هذا فحص إعدادات، وليس اختبار دفع حقيقي أو تحققاً قانونياً. لا تغيّر مفاتيح التفعيل قبل اعتماد الشروط واختبار دورة الدفع والسحب والتسليم.</p>'+formHTML);
 }
 
@@ -2311,7 +2326,7 @@ function humanityCampaignInfo(request,env){
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async scheduled(controller,env,ctx){
-    ctx.waitUntil((async()=>{try{await humanityReconcileOne(env)}catch{};try{if(humanityFulfillmentApproved(env))await humanityFulfillNext(env)}catch{};try{if(humanityDirectFulfillmentApproved(env))await humanityDirectFulfillNext(env)}catch{};try{if(humanitySharedFulfillmentApproved(env))await humanitySharedFulfillNext(env)}catch{}})());
+    ctx.waitUntil((async()=>{try{await humanityReconcileOne(env)}catch{};try{if(humanityFulfillmentApproved(env))await humanityFulfillNext(env)}catch{};try{if(humanityDirectFulfillmentApproved(env))await humanityDirectFulfillNext(env)}catch{};try{if(humanitySharedReconcileApproved(env))await humanitySharedReconcileNext(env)}catch{};try{if(humanitySharedFulfillmentApproved(env))await humanitySharedFulfillNext(env)}catch{}})());
   },
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
