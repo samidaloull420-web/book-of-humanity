@@ -1,3 +1,4 @@
+import {initReceiptIntake,submitReceipt,receiptQueue,claimReceiptAlert,finishReceiptAlert,receiptType} from "./receipt-intake.mjs";
 import {initRecovery,reserveRecovery,markRecoverySent,consumeRecovery} from "./document-recovery.mjs";
 import {initExchangeReview,exchangeReviewQueue,approveExchangeReview} from "./exchange-review.mjs";
 import { Wallet,keccak256,toUtf8Bytes,recoverAddress } from "ethers";
@@ -141,4 +142,24 @@ test("paid document recovery requires verified buyer, one-time code, and unheld 
  await db.prepare("UPDATE shared_delivery_v3 SET state='review' WHERE invoice_id=?").bind(a.id).run();
  assert.equal(await consumeRecovery(db,{id:another.id,codeHash:args.codeHash,now:now+5000}),null);
  raw.close();
+});
+test("receipt intake is idempotent and never grants payment; duplicate transaction claims remain visible",async()=>{
+ const {raw,db}=adapter();await initDirectLedger(db);await initShared(db);await initReceiptIntake(db);
+ const a=await make(db,1),b=await make(db,2);
+ const args={invoiceId:a.id,txid:"a".repeat(64),digest:"b".repeat(64),mime:"image/png",base64:"a".repeat(32),now:now+3000};
+ const first=await submitReceipt(db,args);assert.equal(first.serial,1);assert.equal(first.created,true);
+ assert.equal((await submitReceipt(db,args)).created,false);
+ assert.equal((await submitReceipt(db,{...args,invoiceId:b.id})).status,"review-required");
+ const second=await submitReceipt(db,{...args,invoiceId:b.id,digest:"c".repeat(64)});assert.ok(second.serial>first.serial);
+ assert.equal((await receiptQueue(db))[0].claims,2);
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v3").get().n,0);
+ assert.equal(raw.prepare("SELECT state FROM shared_invoices_v3 WHERE id=?").get(a.id).state,"waiting");
+ const alert=await claimReceiptAlert(db,now+4000);assert.equal(alert.serial,first.serial);
+ assert.equal((await claimReceiptAlert(db,now+4001)).serial,second.serial);
+ await finishReceiptAlert(db,first.serial,"accepted",now+4002);
+ assert.equal(await claimReceiptAlert(db,now+4003),null);
+ assert.equal(await claimReceiptAlert(db,now+700000),null);
+ assert.equal(raw.prepare("SELECT alert_state FROM receipt_intake_v7 WHERE serial=?").get(second.serial).alert_state,"unknown");
+ assert.equal(receiptType(new Uint8Array(16)),null);
+ assert.equal(receiptType(Uint8Array.from([255,216,255,...Array(11).fill(1),255,217])),"image/jpeg");raw.close();
 });
