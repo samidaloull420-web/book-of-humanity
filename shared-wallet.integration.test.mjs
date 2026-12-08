@@ -1,3 +1,4 @@
+import {initEdition,createEditionCandidate,editionPage,sealEdition,revokeEdition} from "./shared-edition.mjs";
 import {initReceiptIntake,submitReceipt,receiptQueue,claimReceiptAlert,finishReceiptAlert,receiptType} from "./receipt-intake.mjs";
 import {initRecovery,reserveRecovery,markRecoverySent,consumeRecovery} from "./document-recovery.mjs";
 import {initExchangeReview,exchangeReviewQueue,approveExchangeReview} from "./exchange-review.mjs";
@@ -189,4 +190,22 @@ test("end-to-end simulated exchange order: receipt serial, owner alert, confirme
  assert.equal((await consumeRecovery(db,{id:recovery.id,codeHash:recovery.codeHash,now:now+8000})).pdf_base64,"fixture-pdf");
  assert.equal(await consumeRecovery(db,{id:recovery.id,codeHash:recovery.codeHash,now:now+8001}),null);
  assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v3").get().n,1);raw.close();
+});
+test("private edition candidate includes only reviewed paid entries, cannot seal stale decisions and supports revocation",async()=>{
+ const {raw,db}=adapter();await initDirectLedger(db);await initShared(db);await initEditorial(db);await initEdition(db);
+ const a=await make(db,1),b=await make(db,2),sender="b".repeat(40),id=uuid(99),id2=uuid(98);
+ await createSharedChallenge(db,a.id,sender,"1".repeat(64),now+100);await verifySharedChallenge(db,a.id,sig,async()=>sender,hash,now+200);await recordSharedEvent(db,event(a,"a".repeat(64),sender),now+3000);
+ await assert.rejects(()=>createEditionCandidate(db,{id,campaignEnd:now+10000,now:now+4000}));
+ assert.equal(await createEditionCandidate(db,{id,campaignEnd:now,now:now+4000}),false);
+ await decideEditorial(db,{invoiceId:a.id,state:"approved",reasonCode:"reviewed",now:now+4000});
+ assert.equal(await createEditionCandidate(db,{id,campaignEnd:now,now:now+4001}),true);
+ assert.equal(await createEditionCandidate(db,{id,campaignEnd:now,now:now+4002}),false);
+ const page=await editionPage(db,{id});assert.equal(page.entries.length,1);assert.deepEqual(Object.keys(page.entries[0]).sort(),["country","lang","message","name","position"]);
+ await decideEditorial(db,{invoiceId:a.id,state:"rejected",reasonCode:"rights",now:now+4003});assert.equal(await sealEdition(db,id),null);
+ assert.equal(await revokeEdition(db,id),true);assert.equal((await editionPage(db,{id})).entries.length,0);
+ await decideEditorial(db,{invoiceId:a.id,state:"approved",reasonCode:"reviewed",now:now+4004});
+ assert.equal(await createEditionCandidate(db,{id:id2,campaignEnd:now,now:now+4005}),true);
+ assert.match(await sealEdition(db,id2),/^[0-9a-f]{64}$/);
+ assert.equal(await sealEdition(db,id2),null);assert.equal(await revokeEdition(db,id2),true);
+ assert.equal((await editionPage(db,{id:id2})).entries.length,0);raw.close();
 });
