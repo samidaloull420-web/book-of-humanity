@@ -1,3 +1,4 @@
+import {initExchangeReview,exchangeReviewQueue,approveExchangeReview} from "./exchange-review.mjs";
 import {initScan,scanOne} from "./shared-reconcile.mjs";
 import { initEditorial } from "./editorial.mjs";
 import { initShared,reserveShared,capacity as sharedCapacity,formatAmount as sharedFormatAmount,createSharedChallenge,verifySharedChallenge,extractSharedEvents,recordSharedEvent,submitExchangeClaim } from "./shared-wallet.mjs";
@@ -2312,6 +2313,31 @@ async function humanityReconcileOne(env){
  if(Number(claim.meta?.changes)!==1)return "claimed";
  return (await humanityCommercialObserve(env,row)).decision;
 }
+// Owner-only review dashboard. A public txid or screenshot is not evidence of ownership.
+// Settlement remains disabled pending approved process and independent platform verification.
+function humanityExchangeReviewApproved(env){return false;}
+async function humanityExchangeReviewAdmin(request,env){
+ const url=new URL(request.url);
+ if(url.hostname!==officialHost)return new Response("Official domain required",{status:403});
+ const formHTML='<form method="post" action="/exchange-review-admin">'+ownerField+'<button>عرض طلبات مراجعة المنصات</button></form>';
+ if(request.method==="GET")return pilotPage('<h2>مراجعة دفعات منصات التداول</h2><p>عرض خاص بالمالك، لا ينشئ دفعات أو تحويلات. يجب التحقق من إثبات السحب من مصدر مستقل قبل أي اعتماد.</p>'+formHTML);
+ if(request.method!=="POST"||request.headers.get("Origin")!==url.origin||request.headers.get("Sec-Fetch-Site")==="cross-site")return pilotPage("طلب غير صالح",403);
+ const form=await smallForm(request),token=form?.get("token")||"";
+ if(!env.MAIL_TEST_TOKEN||env.MAIL_TEST_TOKEN.length<24||token.length>200||!await tokenMatches(token,env.MAIL_TEST_TOKEN))return pilotPage("رمز غير صحيح",403);
+ try{
+  await initDirectLedger(env.DB);await initShared(env.DB);await initExchangeReview(env.DB);
+  let result="";
+  if(form.get("action")==="approve"){
+   if(!humanityExchangeReviewApproved(env))return pilotPage("اعتماد الدفعات مغلق.",503);
+   if(form.get("independent_evidence")!=="verified")return pilotPage("لا اعتماد دون التحقق المستقل من إثبات السحب.",400);
+   result=await approveExchangeReview(env.DB,{invoiceId:String(form.get("invoice")||""),eventId:String(form.get("event")||""),evidenceDigest:String(form.get("digest")||"")});
+  }
+  const rows=await exchangeReviewQueue(env.DB);
+  const body=rows.map(r=>'<article><p>الفاتورة: <b dir="ltr">'+esc(r.invoice_id)+'</b></p><p>المنصة: '+esc(r.provider)+'</p><p>مرجع السحب: <b dir="ltr">'+esc(r.withdrawal_ref)+'</b></p><p>المعاملة: <b dir="ltr">'+esc(r.txid)+'</b></p><p>سجل التحويل المطابق: <b dir="ltr">'+esc(r.event_id||"not matched")+'</b></p><p>الحالة: '+esc(r.invoice_state)+'</p></article>').join("");
+  return pilotPage('<h2>طلبات مراجعة المنصات</h2><p>'+esc(result)+'</p><p>عدد الطلبات المعروضة: '+rows.length+' (حد العرض 30). لا يُثبت رقم المعاملة أو صورة الشاشة ملكية الدفعة. الاعتماد التجاري مغلق.</p>'+body+formHTML);
+ }catch{return pilotPage("تعذر عرض طلبات المراجعة.",503)}
+}
+
 async function handleHumanityLaunchAdmin(request,env){
  const url=new URL(request.url);
  if(url.hostname!==officialHost)return new Response("Official domain required",{status:403});
@@ -2387,6 +2413,7 @@ export default {
     if (path === npIPNPath) return handleNPIPN(request,env);
     if (path === "/api/campaign") return humanityCampaignInfo(request,env);
     if (path === "/launch-admin") return handleHumanityLaunchAdmin(request,env);
+    if (path === "/exchange-review-admin") return humanityExchangeReviewAdmin(request,env);
     if (path === "/fulfillment-admin") return handleHumanityFulfillmentAdmin(request,env);
     if (path === "/shared-checkout") return humanitySharedCheckoutWeb(request,env);
     if (["create","challenge","prove","confirm","exchange","status"].some(action=>path==="/shared-checkout/"+action)) return humanitySharedCheckoutWeb(request,env,path.split("/").pop());
