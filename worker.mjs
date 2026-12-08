@@ -1,3 +1,4 @@
+import {MAX_RECEIPT_BYTES,receiptType,initReceiptIntake,submitReceipt,receiptQueue,claimReceiptAlert,finishReceiptAlert} from "./receipt-intake.mjs";
 import {initRecovery,reserveRecovery,markRecoverySent,consumeRecovery} from "./document-recovery.mjs";
 import {initExchangeReview,exchangeReviewQueue,approveExchangeReview} from "./exchange-review.mjs";
 import {initScan,scanOne} from "./shared-reconcile.mjs";
@@ -2002,6 +2003,7 @@ async function humanitySharedCheckoutWeb(request,env,action="view"){
  }else if(data?.amount_usdt){
   out+='<article><p>'+t("Invoice amount","مبلغ الفاتورة")+': <b dir="ltr">'+esc(data.amount_usdt)+' USDT</b></p><p>'+t("Status","الحالة")+': '+esc(data.status)+'</p><p>'+t("Expires UTC","تنتهي بتوقيت UTC")+': '+esc(data.expires_utc)+'</p></article>';
   if(data.status==="waiting"&&!data.wallet_verified)out+=form("challenge",field("sender",t("Personal sending wallet address","عنوان محفظة الإرسال الشخصية"),34),t("Request ownership message","طلب رسالة إثبات الملكية"));
+  if(humanityReceiptIntakeApproved(env))out+='<form method="post" enctype="multipart/form-data" action="/receipt-intake?lang='+lang+'">'+field("txid",t("Transaction ID","رقم المعاملة"),64)+'<label>'+t("Receipt image, JPEG or PNG, max 400 KB. Hide unrelated personal details.","صورة إيصال JPEG أو PNG بحد أقصى 400 كيلوبايت. أخفِ البيانات الشخصية غير اللازمة.")+'<input type="file" name="receipt" accept="image/png,image/jpeg" required></label>'+checkoutChallenge("receipt_intake")+'<button>'+t("Submit receipt for review","إرسال الإيصال للمراجعة")+'</button></form>';
   out+=form("confirm",field("txid",t("Transaction reference (if already sent in error)","رقم المعاملة إن أرسلت سابقاً بالخطأ"),64),t("Check existing receipt","فحص إيصال موجود"));
   out+=form("exchange",field("txid",t("Transaction ID","رقم المعاملة"),64)+field("provider",t("Exchange name","اسم منصة التداول"),40)+field("withdrawal_ref",t("Withdrawal reference","مرجع السحب"),128),t("Request review, not automatic credit","طلب مراجعة لا اعتماد آلي"));
  }else if(data?.status){out+='<p>'+t("Request recorded. Refresh invoice status.","تم تسجيل الطلب. حدّث حالة الفاتورة.")+'</p>';}
@@ -2383,6 +2385,64 @@ async function humanityDocumentRecovery(request,env,action="view"){
  }catch{return page(t("Temporarily unavailable.","غير متاح مؤقتاً."),503)}
 }
 
+// Receipts are private evidence, not entitlement. All public payment gates stay closed.
+function humanityReceiptIntakeApproved(env){return false;}
+async function humanityReceiptIntake(request,env){
+ const url=new URL(request.url),ar=url.searchParams.get("lang")==="ar",lang=ar?"ar":"en";
+ const page=(message,status=200)=>new Response('<!doctype html><html lang="'+lang+'" dir="'+(ar?"rtl":"ltr")+'"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Receipt review</title><main><h1>'+esc(message)+'</h1><p><a href="/shared-checkout?lang='+lang+'">'+(ar?"العودة":"Return")+'</a></p></main>',{status,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; frame-ancestors 'none'; base-uri 'none'"}});
+ if(url.hostname!==officialHost||request.method!=="POST"||request.headers.get("Origin")!==url.origin||request.headers.get("Sec-Fetch-Site")==="cross-site")return page("Invalid request",403);
+ if(!humanityReceiptIntakeApproved(env))return page(ar?"استلام الإيصالات غير مفتوح بعد":"Receipt intake is not open yet",503);
+ const cookie=(request.headers.get("Cookie")||"").match(/(?:^|;\s*)__Host-humanity_commercial=([a-f0-9]{64})(?:;|$)/);
+ const ct=request.headers.get("Content-Type")||"";
+ if(!cookie||!ct.startsWith("multipart/form-data;")||Number(request.headers.get("Content-Length")||0)>450000)return page("Invalid receipt",400);
+ try{
+  const db=env.DB,now=Date.now(),sessionHash=await hashCode(cookie[1]);
+  const draft=await db.prepare("SELECT i.id FROM shared_invoices_v3 i JOIN direct_verified_drafts_v2 d ON d.id=i.id JOIN direct_reg_sessions_v2 s ON s.session_hash=d.session_hash WHERE d.session_hash=? AND s.state='verified' AND s.expires_at>=? AND d.terms_version=?").bind(sessionHash,Math.floor(now/1000),String(env.HUMANITY_TERMS_VERSION||"")).first();
+  if(!draft)return page(ar?"تحقق من بريدك أولاً":"Email verification required",403);
+  const reader=request.body?.getReader();if(!reader)return page("Invalid upload",400);
+  let count=0,parts=[];while(true){const {done,value}=await reader.read();if(done)break;count+=value.byteLength;if(count>450000){await reader.cancel();return page("Upload too large",413)}parts.push(value)}
+  const bytes=new Uint8Array(count);let pos=0;for(const p of parts){bytes.set(p,pos);pos+=p.length}
+  const form=await new Response(bytes,{headers:{"Content-Type":ct}}).formData();
+  if(!(await verifyTurnstile(request,env,form.get("cf-turnstile-response")||"","receipt_intake")).ok)return page("Security check failed",403);
+  const txid=String(form.get("txid")||"").trim().toLowerCase(),file=form.get("receipt");
+  if(!hex64(txid)||!file||typeof file.arrayBuffer!=="function"||file.size>MAX_RECEIPT_BYTES)return page("Invalid receipt or transaction ID",400);
+  const img=new Uint8Array(await file.arrayBuffer()),mime=receiptType(img);if(!mime||file.type!==mime)return page("Use JPEG or PNG only",400);
+  const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",img)),x=>x.toString(16).padStart(2,"0")).join("");
+  let binary="";for(let i=0;i<img.length;i+=8192)binary+=String.fromCharCode(...img.subarray(i,i+8192));
+  await initReceiptIntake(db);
+  const result=await submitReceipt(db,{invoiceId:draft.id,txid,digest,mime,base64:btoa(binary),now});
+  if(!result.serial)return page(ar?"الإيصال يحتاج مراجعة":"Receipt requires review",409);
+  return page((ar?"تم استلام الإيصال للمراجعة فقط. رقم المتابعة: H-":"Receipt received for review only. Tracking reference: H-")+String(result.serial).padStart(9,"0"));
+ }catch{return page("Receipt service unavailable",503)}
+}
+async function humanityReceiptAlertNext(env){
+ if(!humanityReceiptIntakeApproved(env)||!env.DB||!env.RESEND_API_KEY||!env.MAIL_TEST_TO)return "closed";
+ await initReceiptIntake(env.DB);const row=await claimReceiptAlert(env.DB,Date.now());if(!row)return "empty";
+ let state="unknown";
+ try{const res=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":"humanity-receipt-alert-"+row.serial},redirect:"error",signal:AbortSignal.timeout(10000),body:JSON.stringify({from:sender,to:[env.MAIL_TEST_TO],subject:"Humanity receipt review H-"+String(row.serial).padStart(9,"0"),text:"A receipt is queued for private review. No payment approval is implied. Open the official owner dashboard: https://onehumanitybook.com/receipt-review-admin. Do not send funds or approve solely from a receipt image."})});let j=null;try{j=await res.json()}catch{}if(res.ok&&typeof j?.id==="string")state="accepted";else if(res.status>=400&&res.status<500&&res.status!==408&&res.status!==429)state="review";}catch{}
+ await finishReceiptAlert(env.DB,row.serial,state,Date.now());return state;
+}
+async function humanityReceiptReviewAdmin(request,env){
+ const url=new URL(request.url);
+ if(url.hostname!==officialHost)return pilotPage("Official domain required",403);
+ const formHTML='<form method="post" action="/receipt-review-admin">'+ownerField+'<label>رقم الإيصال للتنزيل (اختياري)<input name="serial" type="number" min="1"></label><button>عرض سجل الإيصالات أو تنزيل الإيصال</button></form>';
+ if(request.method==="GET")return pilotPage("<h2>مراجعة الإيصالات الخاصة</h2>"+formHTML);
+ if(request.method!=="POST"||request.headers.get("Origin")!==url.origin||request.headers.get("Sec-Fetch-Site")==="cross-site")return pilotPage("Invalid request",403);
+ const form=await smallForm(request),token=form?.get("token")||"";
+ if(!env.MAIL_TEST_TOKEN||env.MAIL_TEST_TOKEN.length<24||token.length>200||!await tokenMatches(token,env.MAIL_TEST_TOKEN))return pilotPage("Invalid owner token",403);
+ try{
+  await initDirectLedger(env.DB);await initShared(env.DB);await initReceiptIntake(env.DB);
+  const n=String(form.get("serial")||"");if(n){
+   if(!/^\d{1,12}$/.test(n))return pilotPage("Invalid serial",400);
+   const row=await env.DB.prepare("SELECT mime,image_base64 FROM receipt_intake_v7 WHERE serial=?").bind(Number(n)).first();if(!row)return pilotPage("Not found",404);
+   const bytes=Uint8Array.from(atob(row.image_base64),x=>x.charCodeAt(0));if(receiptType(bytes)!==row.mime)throw Error("invalid image");
+   return new Response(bytes,{headers:{"Content-Type":"application/octet-stream","Content-Disposition":'attachment; filename="receipt-'+n+(row.mime==="image/png"?".png":".jpg")+'"',"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; sandbox"}});
+  }
+  const rows=await receiptQueue(env.DB);
+  return pilotPage("<h2>سجل الإيصالات — للمراجعة فقط</h2>"+rows.map(r=>"<article><p>H-"+String(r.serial).padStart(9,"0")+" | "+esc(r.invoice_state)+" | "+esc(r.alert_state)+"</p><p>Order: "+esc(r.invoice_id)+"</p><p>TXID: "+esc(r.txid)+"</p><p>Amount: "+esc(sharedFormatAmount(r.amount))+" USDT | Claims: "+r.claims+"</p></article>").join("")+formHTML);
+ }catch{return pilotPage("Review unavailable",503)}
+}
+
 async function handleHumanityLaunchAdmin(request,env){
  const url=new URL(request.url);
  if(url.hostname!==officialHost)return new Response("Official domain required",{status:403});
@@ -2427,7 +2487,7 @@ function humanityCampaignInfo(request,env){
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async scheduled(controller,env,ctx){
-    ctx.waitUntil((async()=>{try{await humanityEnglishLaunchRehearsal(env)}catch{};try{await humanityReconcileOne(env)}catch{};try{if(humanityFulfillmentApproved(env))await humanityFulfillNext(env)}catch{};try{if(humanityDirectFulfillmentApproved(env))await humanityDirectFulfillNext(env)}catch{};try{if(humanitySharedReconcileApproved(env))await humanitySharedReconcileNext(env)}catch{};try{if(humanitySharedFulfillmentApproved(env))await humanitySharedFulfillNext(env)}catch{}})());
+    ctx.waitUntil((async()=>{try{await humanityEnglishLaunchRehearsal(env)}catch{};try{await humanityReceiptAlertNext(env)}catch{};try{await humanityReconcileOne(env)}catch{};try{if(humanityFulfillmentApproved(env))await humanityFulfillNext(env)}catch{};try{if(humanityDirectFulfillmentApproved(env))await humanityDirectFulfillNext(env)}catch{};try{if(humanitySharedReconcileApproved(env))await humanitySharedReconcileNext(env)}catch{};try{if(humanitySharedFulfillmentApproved(env))await humanitySharedFulfillNext(env)}catch{}})());
   },
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
@@ -2458,6 +2518,8 @@ export default {
     if (path === npIPNPath) return handleNPIPN(request,env);
     if (path === "/api/campaign") return humanityCampaignInfo(request,env);
     if (path === "/launch-admin") return handleHumanityLaunchAdmin(request,env);
+    if(path==="/receipt-intake")return humanityReceiptIntake(request,env);
+    if(path==="/receipt-review-admin")return humanityReceiptReviewAdmin(request,env);
     if(path==="/documents")return humanityDocumentRecovery(request,env);
     if(path==="/documents/start"||path==="/documents/verify")return humanityDocumentRecovery(request,env,path.split("/").pop());
     if (path === "/exchange-review-admin") return humanityExchangeReviewAdmin(request,env);
