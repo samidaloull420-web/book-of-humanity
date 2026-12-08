@@ -1,3 +1,5 @@
+import { Wallet,keccak256,toUtf8Bytes,recoverAddress } from "ethers";
+import {createHash} from "node:crypto";
 import {scanOne,scanURL,parseScanPage,PAGE_LIMIT} from "./shared-reconcile.mjs";
 import {ADDRESS,RECIPIENT} from "./shared-wallet.mjs";
 import {initEditorial,decideEditorial,editorialPage} from "./editorial.mjs";
@@ -75,4 +77,22 @@ test("reconciliation persists window, retries missing receipt and deduplicates a
  assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v3").get().n,1);
  assert.throws(()=>parseScanPage({success:true,data:Array(PAGE_LIMIT).fill(index.data[0])},{from:now,to:n,cursor:""}));
  const u=new URL(scanURL({from:now,to:n,cursor:"opaque"}));assert.equal(u.searchParams.get("fingerprint"),"opaque");assert.equal(u.searchParams.get("only_confirmed"),"true");raw.close();
+});
+test("real cryptographic invoice signature binds sender, amount and nonce; replay cannot authorize another invoice",async()=>{
+ const {raw,db}=adapter();await initDirectLedger(db);await initShared(db);const a=await make(db,1),b=await make(db,2);
+ // Ephemeral in-memory test wallet; no funding or broadcast.
+ const wallet=Wallet.createRandom(),sender=wallet.address.slice(2).toLowerCase();
+ const digest=m=>keccak256(toUtf8Bytes("\x19TRON Signed Message:\n"+toUtf8Bytes(m).length+m));
+ const recover=(m,sig)=>{try{return recoverAddress(digest(m),sig).slice(2).toLowerCase()}catch{return null}};
+ const hash=s=>createHash("sha256").update(s).digest("hex");
+ const ca=await createSharedChallenge(db,a.id,sender,"1".repeat(64),now+100);
+ const cb=await createSharedChallenge(db,b.id,sender,"2".repeat(64),now+100);
+ const signed=wallet.signingKey.sign(digest(ca.message)).serialized;
+ assert.notEqual(ca.message,cb.message);
+ assert.equal(await verifySharedChallenge(db,b.id,signed,recover,hash,now+200),false);
+ assert.equal(await verifySharedChallenge(db,a.id,signed,recover,hash,now+200),true);
+ assert.equal(await verifySharedChallenge(db,a.id,signed,recover,hash,now+201),false);
+ assert.equal(await recordSharedEvent(db,event(a,"a".repeat(64),sender),now+3000),"authenticated");
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v3").get().n,1);
+ raw.close();
 });
