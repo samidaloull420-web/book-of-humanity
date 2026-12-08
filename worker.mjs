@@ -2181,6 +2181,49 @@ async function humanityDirectFulfillNext(env){
  return state;
 }
 
+function humanitySharedFulfillmentApproved(env){return false;}
+async function humanitySharedFulfillNext(env){
+ if(!humanitySharedFulfillmentApproved(env))return "closed";
+ const db=env.DB,now=Date.now();
+ await initDirectLedger(db);await initShared(db);
+ await db.batch([
+  db.prepare("CREATE TABLE IF NOT EXISTS shared_document_archive_v3(invoice_id TEXT PRIMARY KEY REFERENCES shared_invoices_v3(id),pdf_base64 TEXT NOT NULL,created_at INTEGER NOT NULL)"),
+  db.prepare("CREATE TABLE IF NOT EXISTS shared_mail_receipts_v3(invoice_id TEXT PRIMARY KEY REFERENCES shared_invoices_v3(id),provider_id TEXT NOT NULL,observed_at INTEGER NOT NULL)"),
+  db.prepare("UPDATE shared_delivery_v3 SET state='pending',updated_at=? WHERE state='rendering' AND updated_at<? AND EXISTS(SELECT 1 FROM shared_invoices_v3 i WHERE i.id=shared_delivery_v3.invoice_id AND i.state='paid')").bind(now,now-600000),
+  db.prepare("UPDATE shared_delivery_v3 SET state='unknown',updated_at=? WHERE state='sending' AND updated_at<?").bind(now,now-600000),
+  db.prepare("UPDATE shared_delivery_v3 SET state='hold',updated_at=? WHERE state IN ('pending','rendering') AND EXISTS(SELECT 1 FROM shared_invoices_v3 i WHERE i.id=shared_delivery_v3.invoice_id AND i.state<>'paid')").bind(now)
+ ]);
+ const row=await db.prepare("SELECT f.invoice_id,d.id,d.name,d.country,d.message,d.email,d.lang FROM shared_delivery_v3 f JOIN shared_invoices_v3 i ON i.id=f.invoice_id JOIN direct_verified_drafts_v2 d ON d.id=i.id WHERE f.state='pending' AND i.state='paid' ORDER BY f.created_at LIMIT 1").first();
+ if(!row)return "empty";
+ const claim=await db.prepare("UPDATE shared_delivery_v3 SET state='rendering',updated_at=? WHERE invoice_id=? AND state='pending' AND EXISTS(SELECT 1 FROM shared_invoices_v3 i WHERE i.id=shared_delivery_v3.invoice_id AND i.state='paid')").bind(now,row.invoice_id).run();
+ if(Number(claim.meta?.changes)!==1)return "claimed";
+ const reset=async state=>{await db.prepare("UPDATE shared_delivery_v3 SET state=?,updated_at=? WHERE invoice_id=? AND state='rendering' AND updated_at=?").bind(state,Date.now(),row.invoice_id,now).run();return state;};
+ let stored;
+ try{
+  stored=await db.prepare("SELECT pdf_base64 FROM shared_document_archive_v3 WHERE invoice_id=?").bind(row.invoice_id).first();
+  if(!stored){
+   const pdf=await humanityBrowserPDF(env,"bundle",row.lang,row,true);
+   if(pdf.content.length>1000000)return await reset("review");
+   await db.prepare("INSERT OR IGNORE INTO shared_document_archive_v3(invoice_id,pdf_base64,created_at) SELECT f.invoice_id,?,? FROM shared_delivery_v3 f JOIN shared_invoices_v3 i ON i.id=f.invoice_id WHERE f.invoice_id=? AND f.state='rendering' AND f.updated_at=? AND i.state='paid'").bind(pdf.content,Date.now(),row.invoice_id,now).run();
+   stored=await db.prepare("SELECT pdf_base64 FROM shared_document_archive_v3 WHERE invoice_id=?").bind(row.invoice_id).first();
+  }
+  if(!stored?.pdf_base64)return await reset("hold");
+ }catch{return await reset("review")}
+ if(!humanitySharedFulfillmentApproved(env))return await reset("pending");
+ const send=await db.prepare("UPDATE shared_delivery_v3 SET state='sending',updated_at=? WHERE invoice_id=? AND state='rendering' AND updated_at=? AND EXISTS(SELECT 1 FROM shared_invoices_v3 i WHERE i.id=shared_delivery_v3.invoice_id AND i.state='paid')").bind(Date.now(),row.invoice_id,now).run();
+ if(Number(send.meta?.changes)!==1)return "held-or-claimed";
+ let state="unknown";
+ try{
+  const res=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":"humanity-shared-fulfillment-"+row.id},redirect:"manual",signal:AbortSignal.timeout(20000),body:JSON.stringify({from:sender,to:[row.email],subject:"The Book of Humanity - Your personal documents",text:row.lang==="ar"?"تم تأكيد الدفع. تجد وثائق المشاركة الشخصية في المرفق. إدراج المشاركة في الإصدار المشترك يخضع لشروط النشر. لا تمنح المشاركة أي عوائد مالية.":"Payment verified. Your personal participation documents are attached. Inclusion in the shared edition is subject to publication terms. Participation confers no financial returns.",attachments:[{filename:"Humanity-"+row.id+".pdf",content:stored.pdf_base64}]})});
+  let data=null;try{data=await res.json()}catch{}
+  if(res.ok&&typeof data?.id==="string"&&/^[a-zA-Z0-9-]{1,100}$/.test(data.id)){
+   await db.prepare("INSERT OR IGNORE INTO shared_mail_receipts_v3(invoice_id,provider_id,observed_at) VALUES(?,?,?)").bind(row.invoice_id,data.id,Date.now()).run();state="accepted";
+  }else if(res.status>=400&&res.status<500&&res.status!==408&&res.status!==429)state="review";
+ }catch{}
+ await db.prepare("UPDATE shared_delivery_v3 SET state=?,updated_at=? WHERE invoice_id=? AND state='sending'").bind(state,Date.now(),row.invoice_id).run();
+ return state;
+}
+
 // Reconcile already-created invoices independently of the sales switch.
 // Never create new invoices or move funds from this background handler.
 async function humanityReconcileOne(env){
@@ -2232,7 +2275,7 @@ function humanityCampaignInfo(request,env){
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async scheduled(controller,env,ctx){
-    ctx.waitUntil((async()=>{try{await humanityReconcileOne(env)}catch{};try{if(humanityFulfillmentApproved(env))await humanityFulfillNext(env)}catch{};try{if(humanityDirectFulfillmentApproved(env))await humanityDirectFulfillNext(env)}catch{}})());
+    ctx.waitUntil((async()=>{try{await humanityReconcileOne(env)}catch{};try{if(humanityFulfillmentApproved(env))await humanityFulfillNext(env)}catch{};try{if(humanityDirectFulfillmentApproved(env))await humanityDirectFulfillNext(env)}catch{};try{if(humanitySharedFulfillmentApproved(env))await humanitySharedFulfillNext(env)}catch{}})());
   },
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
