@@ -1,3 +1,4 @@
+import {initRecovery,reserveRecovery,markRecoverySent,consumeRecovery} from "./document-recovery.mjs";
 import {initExchangeReview,exchangeReviewQueue,approveExchangeReview} from "./exchange-review.mjs";
 import { Wallet,keccak256,toUtf8Bytes,recoverAddress } from "ethers";
 import {createHash} from "node:crypto";
@@ -118,4 +119,26 @@ test("late or conflicting exchange claims cannot approve payment",async()=>{
  for(const [i,r] of [[a,"one"],[b,"two"]])await submitExchangeClaim(db,{invoiceId:i.id,txid:tx,provider:"Example Exchange",withdrawalRef:r,now:now+3500});
  assert.equal(await approveExchangeReview(db,{invoiceId:a.id,eventId:e.event_id,evidenceDigest:"1".repeat(64),now:now+4000}),"not-eligible");
  assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v3").get().n,0);raw.close();
+});
+
+test("paid document recovery requires verified buyer, one-time code, and unheld delivery",async()=>{
+ const {raw,db}=adapter();await initDirectLedger(db);await initShared(db);await initRecovery(db);
+ const a=await make(db,1),b=await make(db,2),sender="b".repeat(40);
+ await createSharedChallenge(db,a.id,sender,"1".repeat(64),now+100);await verifySharedChallenge(db,a.id,sig,async()=>sender,hash,now+200);
+ await recordSharedEvent(db,event(a,"a".repeat(64),sender),now+3000);
+ await db.prepare("INSERT INTO shared_document_archive_v3(invoice_id,pdf_base64,created_at) VALUES(?,?,?)").bind(a.id,"fixture",now+3500).run();
+ await db.prepare("UPDATE shared_delivery_v3 SET state='unknown' WHERE invoice_id=?").bind(a.id).run();
+ const args={id:"1".repeat(64),invoiceId:a.id,email:"demo@example.invalid",codeHash:"2".repeat(64),ipHash:"3".repeat(64),now:now+4000};
+ assert.equal(await reserveRecovery(db,{...args,email:"wrong@example.invalid"}),null);
+ assert.equal(await reserveRecovery(db,{...args,invoiceId:b.id}),null);
+ assert.equal((await reserveRecovery(db,args)).email,args.email);
+ assert.equal(await consumeRecovery(db,{id:args.id,codeHash:args.codeHash,now:now+5000}),null);
+ await markRecoverySent(db,args.id,true);
+ assert.equal(await consumeRecovery(db,{id:args.id,codeHash:"4".repeat(64),now:now+5000}),null);
+ assert.equal((await consumeRecovery(db,{id:args.id,codeHash:args.codeHash,now:now+5000})).pdf_base64,"fixture");
+ assert.equal(await consumeRecovery(db,{id:args.id,codeHash:args.codeHash,now:now+5001}),null);
+ const another={...args,id:"5".repeat(64)};assert.ok(await reserveRecovery(db,another));await markRecoverySent(db,another.id,true);
+ await db.prepare("UPDATE shared_delivery_v3 SET state='review' WHERE invoice_id=?").bind(a.id).run();
+ assert.equal(await consumeRecovery(db,{id:another.id,codeHash:args.codeHash,now:now+5000}),null);
+ raw.close();
 });
