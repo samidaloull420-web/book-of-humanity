@@ -1,3 +1,4 @@
+import {initOwnerTransfer,createOwnerTransfer,matchOwnerTransfer,confirmOwnerTransfer} from "./owner-transfer.mjs";
 import {initEditionAccess,grantEditionAccess,buyerEditionPage} from "./edition-access.mjs";
 import {initEdition,createEditionCandidate,editionPage,sealEdition,revokeEdition} from "./shared-edition.mjs";
 import {initReceiptIntake,submitReceipt,receiptQueue,claimReceiptAlert,finishReceiptAlert,receiptType} from "./receipt-intake.mjs";
@@ -234,4 +235,19 @@ test("buyer edition access requires one-time verified recovery and sealed editio
  await db.prepare("UPDATE shared_delivery_v3 SET state='hold' WHERE invoice_id=?").bind(a.id).run();assert.equal(await buyerEditionPage(db,{id:token,now:now+8000}),null);
  await db.prepare("UPDATE shared_delivery_v3 SET state='accepted' WHERE invoice_id=?").bind(a.id).run();assert.equal(await revokeEdition(db,id),true);
  assert.equal((await buyerEditionPage(db,{id:token,now:now+9000})).state,"not-released");raw.close();
+});
+test("owner transfer diagnostic is isolated, requires exact amount sender and window, and confirms once",async()=>{
+ const {raw,db}=adapter();await initOwnerTransfer(db);
+ const sender="b".repeat(40),tx="d".repeat(64),at=now+1000;
+ await assert.rejects(()=>createOwnerTransfer(db,RECIPIENT,now));
+ const row=await createOwnerTransfer(db,sender,now);
+ const receipt={id:tx,blockNumber:1,blockTimeStamp:at,receipt:{result:"SUCCESS"},log:[{address:"a614f803b6fd780986a42c78ec9c7f77e6ded13c",topics:["ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef","0".repeat(24)+sender,"0".repeat(24)+RECIPIENT],data:(1000000n).toString(16).padStart(64,"0")}]};
+ assert.equal(matchOwnerTransfer(row,receipt,tx),true);
+ assert.equal(matchOwnerTransfer(row,{...receipt,blockTimeStamp:now-1},tx),false);
+ assert.equal(matchOwnerTransfer(row,{...receipt,log:[{...receipt.log[0],data:(999999n).toString(16).padStart(64,"0")}]},tx),false);
+ assert.equal(matchOwnerTransfer({...row,sender_hex:"c".repeat(40)},receipt,tx),false);
+ assert.equal(await confirmOwnerTransfer(db,row,receipt,tx,at),true);
+ assert.equal(await confirmOwnerTransfer(db,row,receipt,tx,at),false);
+ assert.equal((await createOwnerTransfer(db,sender,at)).state,"confirmed");
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM sqlite_schema WHERE name='shared_invoices_v3'").get().n,0);raw.close();
 });
