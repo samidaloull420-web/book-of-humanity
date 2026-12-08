@@ -2,7 +2,7 @@ import {MAX_RECEIPT_BYTES,receiptType,initReceiptIntake,submitReceipt,receiptQue
 import {initRecovery,reserveRecovery,markRecoverySent,consumeRecovery} from "./document-recovery.mjs";
 import {initExchangeReview,exchangeReviewQueue,approveExchangeReview} from "./exchange-review.mjs";
 import {initScan,scanOne} from "./shared-reconcile.mjs";
-import { initEditorial } from "./editorial.mjs";
+import { initEditorial, decideEditorial, editorialPage } from "./editorial.mjs";
 import { initShared,reserveShared,capacity as sharedCapacity,formatAmount as sharedFormatAmount,createSharedChallenge,verifySharedChallenge,extractSharedEvents,recordSharedEvent,submitExchangeClaim } from "./shared-wallet.mjs";
 import { initDirectLedger,reserveDirectInvoice,bindDirectAddress,settleDirectReceipt } from "./direct-commerce.mjs";
 import { humanityCampaignPrice } from "./campaign-pricing.mjs";
@@ -2449,6 +2449,38 @@ async function humanityReceiptReviewAdmin(request,env){
  }catch{return pilotPage("Review unavailable",503)}
 }
 
+// Private editorial tools, never a payment or public publication authorization.
+async function humanityEditorialAdmin(request,env){
+ const url=new URL(request.url);
+ if(url.hostname!==officialHost)return new Response("Official domain required",{status:403});
+ const formHTML='<form method="post" action="/editorial-admin">'+ownerField+'<label>مؤشر الصفحة التالية (اختياري)<input name="after" maxlength="36" dir="ltr"></label><button name="action" value="queue">عرض المشاركات المدفوعة</button><p></p><button name="action" value="export">تصدير صفحة من المشاركات المعتمدة</button></form>';
+ if(request.method==="GET")return pilotPage('<h2>تحرير كتاب البشرية — خاص بالمالك</h2><p>المراجعة لا تؤكد دفعة ولا تنشر محتوى تلقائياً. التصدير للمشاركات المدفوعة والمعتمدة فقط.</p>'+formHTML);
+ if(request.method!=="POST"||request.headers.get("Origin")!==url.origin||request.headers.get("Sec-Fetch-Site")==="cross-site")return pilotPage("طلب غير صالح",403);
+ const form=await smallForm(request),token=form?.get("token")||"";
+ if(!env.MAIL_TEST_TOKEN||env.MAIL_TEST_TOKEN.length<24||token.length>200||!await tokenMatches(token,env.MAIL_TEST_TOKEN))return pilotPage("رمز غير صحيح",403);
+ const action=String(form.get("action")||"queue"),after=String(form.get("after")||"").trim();
+ if(after&&!uuidFormat.test(after))return pilotPage("مؤشر غير صالح",400);
+ try{
+  const db=env.DB;await initDirectLedger(db);await initShared(db);await initEditorial(db);
+  if(action==="export"){
+   const page=await editorialPage(db,{after,limit:100});
+   // Export is private and paginated; this is not a final or immutable book.
+   return new Response(JSON.stringify({kind:"private-editorial-draft",next:page.next,entries:page.entries}),{headers:{"Content-Type":"application/json; charset=utf-8","Content-Disposition":'attachment; filename="Humanity-editorial-draft.json"',"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","X-Robots-Tag":"noindex,nofollow","Content-Security-Policy":"default-src 'none'; sandbox"}});
+  }
+  let result="";
+  if(action==="decide"){
+   const invoiceId=String(form.get("invoice")||""),state=String(form.get("state")||""),reasonCode=String(form.get("reason")||"");
+   if(!uuidFormat.test(invoiceId)||!["approved","rejected","needs-correction"].includes(state)||!["reviewed","rights","private-data","unsafe-content","other"].includes(reasonCode)||form.get("confirm")!=="yes"||(state==="approved")!==(reasonCode==="reviewed"))return pilotPage("قرار غير صالح",400);
+   result=await decideEditorial(db,{invoiceId,state,reasonCode})?"تم تسجيل القرار.":"لم يتغير القرار؛ تحقق من حالة الدفع.";
+  }else if(action!=="queue")return pilotPage("طلب غير صالح",400);
+  const q=await db.prepare("SELECT d.id,d.name,d.country,d.message,d.lang,COALESCE(m.state,'pending') AS review_state FROM direct_verified_drafts_v2 d JOIN shared_invoices_v3 i ON i.id=d.id LEFT JOIN editorial_decisions_v1 m ON m.invoice_id=i.id WHERE i.state='paid' AND d.id>? ORDER BY d.id LIMIT 20").bind(after).all();
+  const rows=q.results||[];
+  const body=rows.map(r=>'<article><p><b>'+esc(r.name)+'</b> — '+esc(r.country)+'</p><p>'+esc(r.message)+'</p><p>حالة المراجعة: '+esc(r.review_state)+'</p><p>مرجع داخلي: <span dir="ltr">'+esc(r.id)+'</span></p></article>').join("");
+  const review='<form method="post" action="/editorial-admin">'+ownerField+'<input type="hidden" name="action" value="decide"><label>المرجع الداخلي للمشاركة<input name="invoice" maxlength="36" dir="ltr" required></label><label>القرار<select name="state"><option value="needs-correction">بحاجة إلى تصحيح</option><option value="approved">معتمد تحريرياً</option><option value="rejected">مرفوض تحريرياً</option></select></label><label>السبب<select name="reason"><option value="other">آخر</option><option value="reviewed">تمت المراجعة</option><option value="rights">حقوق النشر</option><option value="private-data">بيانات خاصة</option><option value="unsafe-content">محتوى غير ملائم</option></select></label><label><input name="confirm" value="yes" type="checkbox" required> راجعت المشاركة وأؤكد القرار التحريري فقط.</label><button>حفظ القرار</button></form>';
+  return pilotPage('<h2>مراجعة المشاركات المدفوعة</h2><p>'+esc(result)+'</p><p>المشاركات في هذه الصفحة: '+rows.length+'</p>'+body+(rows.length===20?'<p>مؤشر الصفحة التالية: <b dir="ltr">'+esc(rows[19].id)+'</b></p>':"")+review+formHTML+'<p>التصدير مسودة خاصة متغيرة. لا يمثل النسخة النهائية ولا إتاحة الكتاب للجمهور.</p>');
+ }catch{return pilotPage("تعذر إكمال المراجعة.",503)}
+}
+
 async function handleHumanityLaunchAdmin(request,env){
  const url=new URL(request.url);
  if(url.hostname!==officialHost)return new Response("Official domain required",{status:403});
@@ -2527,6 +2559,7 @@ export default {
     if (path === npIPNPath) return handleNPIPN(request,env);
     if (path === "/api/campaign") return humanityCampaignInfo(request,env);
     if (path === "/launch-admin") return handleHumanityLaunchAdmin(request,env);
+    if(path==="/editorial-admin")return humanityEditorialAdmin(request,env);
     if(path==="/receipt-intake")return humanityReceiptIntake(request,env);
     if(path==="/receipt-review-admin")return humanityReceiptReviewAdmin(request,env);
     if(path==="/documents")return humanityDocumentRecovery(request,env);
