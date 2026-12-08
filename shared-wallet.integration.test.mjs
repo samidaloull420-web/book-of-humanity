@@ -1,3 +1,4 @@
+import {initExchangeReview,exchangeReviewQueue,approveExchangeReview} from "./exchange-review.mjs";
 import { Wallet,keccak256,toUtf8Bytes,recoverAddress } from "ethers";
 import {createHash} from "node:crypto";
 import {scanOne,scanURL,parseScanPage,PAGE_LIMIT} from "./shared-reconcile.mjs";
@@ -95,4 +96,26 @@ test("real cryptographic invoice signature binds sender, amount and nonce; repla
  assert.equal(await recordSharedEvent(db,event(a,"a".repeat(64),sender),now+3000),"authenticated");
  assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v3").get().n,1);
  raw.close();
+});
+test("operator exchange review requires matching claim and confirmed timely event, with exactly one delivery",async()=>{
+ const {raw,db}=adapter();await initDirectLedger(db);await initShared(db);await initExchangeReview(db);
+ const a=await make(db,1),b=await make(db,2);const sender="b".repeat(40),tx="a".repeat(64),e=event(a,tx,sender);
+ assert.equal(await recordSharedEvent(db,e,now+3000),"candidate");
+ assert.equal(await approveExchangeReview(db,{invoiceId:a.id,eventId:e.event_id,evidenceDigest:"1".repeat(64),now:now+4000}),"not-eligible");
+ await submitExchangeClaim(db,{invoiceId:a.id,txid:tx,provider:"Example Exchange",withdrawalRef:"verified-123",now:now+3500});
+ assert.equal((await exchangeReviewQueue(db)).length,1);
+ assert.equal(await approveExchangeReview(db,{invoiceId:b.id,eventId:e.event_id,evidenceDigest:"1".repeat(64),now:now+4000}),"not-eligible");
+ assert.equal(await approveExchangeReview(db,{invoiceId:a.id,eventId:e.event_id,evidenceDigest:"1".repeat(64),now:now+4000}),"approved");
+ assert.equal(await approveExchangeReview(db,{invoiceId:a.id,eventId:e.event_id,evidenceDigest:"1".repeat(64),now:now+4001}),"already-approved");
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v3").get().n,1);
+ assert.equal(raw.prepare("SELECT state FROM shared_invoices_v3 WHERE id=?").get(a.id).state,"paid");
+ assert.equal((await exchangeReviewQueue(db)).length,0);raw.close();
+});
+test("late or conflicting exchange claims cannot approve payment",async()=>{
+ const {raw,db}=adapter();await initDirectLedger(db);await initShared(db);await initExchangeReview(db);
+ const a=await make(db,1),b=await make(db,2),tx="a".repeat(64),sender="b".repeat(40),e=event(a,tx,sender);
+ await recordSharedEvent(db,e,now+3000);
+ for(const [i,r] of [[a,"one"],[b,"two"]])await submitExchangeClaim(db,{invoiceId:i.id,txid:tx,provider:"Example Exchange",withdrawalRef:r,now:now+3500});
+ assert.equal(await approveExchangeReview(db,{invoiceId:a.id,eventId:e.event_id,evidenceDigest:"1".repeat(64),now:now+4000}),"not-eligible");
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v3").get().n,0);raw.close();
 });
