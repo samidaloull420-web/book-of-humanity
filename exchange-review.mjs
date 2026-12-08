@@ -6,8 +6,8 @@ const hex64=/^[a-f0-9]{64}$/;
 export async function initExchangeReview(db){
  await db.batch([
  db.prepare("CREATE TABLE IF NOT EXISTS exchange_review_approvals_v16(invoice_id TEXT PRIMARY KEY REFERENCES shared_invoices_v16(id),event_id TEXT NOT NULL UNIQUE REFERENCES shared_events_v16(event_id),provider TEXT NOT NULL,withdrawal_ref TEXT NOT NULL,evidence_digest TEXT NOT NULL UNIQUE,approved_at INTEGER NOT NULL,UNIQUE(provider,withdrawal_ref))"),
- db.prepare("CREATE TRIGGER IF NOT EXISTS exchange_approval_no_update_v5 BEFORE UPDATE ON exchange_review_approvals_v16 BEGIN SELECT RAISE(ABORT,'immutable approval'); END"),
- db.prepare("CREATE TRIGGER IF NOT EXISTS exchange_approval_no_delete_v5 BEFORE DELETE ON exchange_review_approvals_v16 BEGIN SELECT RAISE(ABORT,'immutable approval'); END")
+ db.prepare("CREATE TRIGGER IF NOT EXISTS exchange_approval_no_update_v16 BEFORE UPDATE ON exchange_review_approvals_v16 BEGIN SELECT RAISE(ABORT,'immutable approval'); END"),
+ db.prepare("CREATE TRIGGER IF NOT EXISTS exchange_approval_no_delete_v16 BEFORE DELETE ON exchange_review_approvals_v16 BEGIN SELECT RAISE(ABORT,'immutable approval'); END")
  ]);
 }
 export async function exchangeReviewQueue(db,limit=30){
