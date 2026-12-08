@@ -7,10 +7,10 @@
     "ethers": "6.17.0"
   },
   "scripts": {
-    "test": "node --test campaign-pricing.test.mjs dedicated-payments.test.mjs direct-commerce.test.mjs",
-    "test:ledger": "node --test direct-ledger.integration.test.mjs",
+    "test": "node --test campaign-pricing.test.mjs dedicated-payments.test.mjs direct-commerce.test.mjs shared-wallet.test.mjs",
+    "test:ledger": "node --test direct-ledger.integration.test.mjs shared-wallet.integration.test.mjs",
     "build": "node -e \"require('node:fs').mkdirSync('dist',{recursive:true});require('node:fs').copyFileSync('index.html','dist/index.html')\"",
-    "check": "node --check worker.mjs && node --check direct-commerce.mjs && node --check dedicated-payments.mjs && node --check campaign-pricing.mjs",
+    "check": "node --check worker.mjs && node --check direct-commerce.mjs && node --check dedicated-payments.mjs && node --check campaign-pricing.mjs && node --check shared-wallet.mjs && node --check editorial.mjs && node --check shared-reconcile.mjs",
     "test:all": "npm run check && npm test && npm run test:ledger && npm run build"
   }
 }
