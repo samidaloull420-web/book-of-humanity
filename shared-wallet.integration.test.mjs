@@ -1,3 +1,5 @@
+import {scanOne,scanURL,parseScanPage,PAGE_LIMIT} from "./shared-reconcile.mjs";
+import {ADDRESS,RECIPIENT} from "./shared-wallet.mjs";
 import {initEditorial,decideEditorial,editorialPage} from "./editorial.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -57,4 +59,20 @@ test("editorial export includes only approved paid content and no private paymen
  assert.equal(await decideEditorial(db,{invoiceId:a.id,state:"rejected",reasonCode:"copyright",now:now+4001}),true);
  assert.equal((await editorialPage(db)).entries.length,0);
  assert.equal(raw.prepare("SELECT COUNT(*) n FROM editorial_audit_v1").get().n,2);raw.close();
+});
+test("reconciliation persists window, retries missing receipt and deduplicates a confirmed deposit",async()=>{
+ const {raw,db}=adapter();await initDirectLedger(db);await initShared(db);const a=await make(db,1);
+ const sender="b".repeat(40),tx="d".repeat(64),token="TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",at=now+3000;
+ await createSharedChallenge(db,a.id,sender,"1".repeat(64),now+100);await verifySharedChallenge(db,a.id,sig,async()=>sender,hash,now+200);
+ const index={success:true,data:[{type:"Transfer",to:ADDRESS,token_info:{address:token},transaction_id:tx,block_timestamp:at}],meta:{}};
+ const receipt={id:tx,blockNumber:1,blockTimeStamp:at,receipt:{result:"SUCCESS"},log:[{address:"a614f803b6fd780986a42c78ec9c7f77e6ded13c",topics:["ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef","0".repeat(24)+sender,"0".repeat(24)+RECIPIENT],data:BigInt(a.amount).toString(16).padStart(64,"0")}]};
+ const n=now+600000,opts={start:now,now:n,leaseId:"e".repeat(64),fetchPage:async()=>index,fetchReceipt:async()=>({})};
+ assert.equal(await scanOne(db,opts),"retry");assert.equal(raw.prepare("SELECT watermark FROM shared_scan_v1").get().watermark,now);
+ assert.equal(await scanOne(db,{...opts,now:n+1000}),"busy");
+ assert.equal(await scanOne(db,{...opts,now:n+61000,fetchReceipt:async()=>receipt}),"window");
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v3").get().n,1);
+ assert.equal(await scanOne(db,{...opts,now:n+122000,fetchReceipt:async()=>receipt}),"window");
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v3").get().n,1);
+ assert.throws(()=>parseScanPage({success:true,data:Array(PAGE_LIMIT).fill(index.data[0])},{from:now,to:n,cursor:""}));
+ const u=new URL(scanURL({from:now,to:n,cursor:"opaque"}));assert.equal(u.searchParams.get("fingerprint"),"opaque");assert.equal(u.searchParams.get("only_confirmed"),"true");raw.close();
 });
