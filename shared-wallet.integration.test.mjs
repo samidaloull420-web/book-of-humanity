@@ -18,7 +18,7 @@ import {initShared,reserveShared,createSharedChallenge,verifySharedChallenge,rec
 const startUTC="2030-01-01T00:00:00Z",now=Date.parse(startUTC)+1000,termsVersion="fixture";
 const uuid=n=>"00000000-0000-4000-8000-"+String(n).padStart(12,"0");
 function adapter(){const raw=new DatabaseSync(":memory:");raw.exec("PRAGMA foreign_keys=ON");const db={prepare(sql){let args=[];return {bind(...a){args=a;return this},run(){return {meta:{changes:Number(raw.prepare(sql).run(...args).changes)}}},first(){return raw.prepare(sql).get(...args)||null},all(){return {results:raw.prepare(sql).all(...args)}}}},async batch(stmts){raw.exec("BEGIN");try{const r=stmts.map(s=>s.run());raw.exec("COMMIT");return r}catch(e){raw.exec("ROLLBACK");throw e}}};return {raw,db};}
-async function make(db,n){const id=uuid(n);await db.prepare("INSERT INTO direct_verified_drafts_v15(id,session_hash,email,name,country,message,lang,terms_version,consent_at,verified_at) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(id,"session-"+n,"demo@example.invalid","Sample","Test","Fixture","en",termsVersion,now-100,now).run();return await reserveShared(db,{draftId:id,termsVersion,startUTC,precision:6,now});}
+async function make(db,n){const id=uuid(n);await db.prepare("INSERT INTO direct_verified_drafts_v16(id,session_hash,email,name,country,message,lang,terms_version,consent_at,verified_at) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(id,"session-"+n,"demo@example.invalid","Sample","Test","Fixture","en",termsVersion,now-100,now).run();return await reserveShared(db,{draftId:id,termsVersion,startUTC,precision:6,now});}
 const event=(i,tx,sender,at=now+2000)=>({event_id:tx+":0",txid:tx,log_index:0,amount:i.amount,sender_hex:sender,block_time:at});
 const sig="0x"+"a".repeat(130),hash=async()=>"a".repeat(64);
 test("shared ledger: challenge, replay prevention, wrong sender and exchange claims",async()=>{
@@ -38,22 +38,22 @@ test("shared ledger: challenge, replay prevention, wrong sender and exchange cla
  const aEvent=event(a,"a".repeat(64),sender);
  assert.equal(await recordSharedEvent(db,aEvent,now+3000),"authenticated");
  assert.equal(await recordSharedEvent(db,aEvent,now+3001),"authenticated");
- assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v15").get().n,1);
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v16").get().n,1);
  assert.equal(await recordSharedEvent(db,event(b,"b".repeat(64),sender),now+3000),"candidate");
- assert.equal(raw.prepare("SELECT state FROM shared_invoices_v15 WHERE id=?").get(b.id).state,"review");
+ assert.equal(raw.prepare("SELECT state FROM shared_invoices_v16 WHERE id=?").get(b.id).state,"review");
  const claim={invoiceId:b.id,txid:"b".repeat(64),provider:"Example Exchange",withdrawalRef:"ref-123",now:now+4000};
  assert.deepEqual(await submitExchangeClaim(db,claim),{status:"review",new_claim:true});
  assert.deepEqual(await submitExchangeClaim(db,claim),{status:"review",new_claim:false});
  assert.equal((await submitExchangeClaim(db,{...claim,invoiceId:c.id})).status,"not-accepted");
- assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v15").get().n,1);
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v16").get().n,1);
  assert.equal(await recordSharedEvent(db,event(c,"c".repeat(64),sender,c.expires_at),c.expires_at+1),"review");
- assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v15").get().n,1);raw.close();
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v16").get().n,1);raw.close();
 });
 test("pre-proof transfers cannot settle, wrong sender cannot settle",async()=>{
  const {raw,db}=adapter();await initDirectLedger(db);await initShared(db);const a=await make(db,1),sender="b".repeat(40);
  await createSharedChallenge(db,a.id,sender,"1".repeat(64),now+100);await verifySharedChallenge(db,a.id,sig,async()=>sender,hash,now+200);
  assert.equal(await recordSharedEvent(db,event(a,"d".repeat(64),sender,now+150),now+3000),"candidate");
- assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v15").get().n,0);raw.close();
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v16").get().n,0);raw.close();
 });
 
 test("editorial export includes only approved paid content and no private payment information",async()=>{
@@ -67,7 +67,7 @@ test("editorial export includes only approved paid content and no private paymen
  assert.equal((await editorialPage(db,{after:page.next})).entries.length,0);
  assert.equal(await decideEditorial(db,{invoiceId:a.id,state:"rejected",reasonCode:"copyright",now:now+4001}),true);
  assert.equal((await editorialPage(db)).entries.length,0);
- assert.equal(raw.prepare("SELECT COUNT(*) n FROM editorial_audit_v15").get().n,2);raw.close();
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM editorial_audit_v16").get().n,2);raw.close();
 });
 test("reconciliation persists window, retries missing receipt and deduplicates a confirmed deposit",async()=>{
  const {raw,db}=adapter();await initDirectLedger(db);await initShared(db);const a=await make(db,1);
@@ -76,12 +76,12 @@ test("reconciliation persists window, retries missing receipt and deduplicates a
  const index={success:true,data:[{type:"Transfer",to:ADDRESS,token_info:{address:token},transaction_id:tx,block_timestamp:at}],meta:{}};
  const receipt={id:tx,blockNumber:1,blockTimeStamp:at,receipt:{result:"SUCCESS"},log:[{address:"a614f803b6fd780986a42c78ec9c7f77e6ded13c",topics:["ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef","0".repeat(24)+sender,"0".repeat(24)+RECIPIENT],data:BigInt(a.amount).toString(16).padStart(64,"0")}]};
  const n=now+600000,opts={start:now,now:n,leaseId:"e".repeat(64),fetchPage:async()=>index,fetchReceipt:async()=>({})};
- assert.equal(await scanOne(db,opts),"retry");assert.equal(raw.prepare("SELECT watermark FROM shared_scan_v15").get().watermark,now);
+ assert.equal(await scanOne(db,opts),"retry");assert.equal(raw.prepare("SELECT watermark FROM shared_scan_v16").get().watermark,now);
  assert.equal(await scanOne(db,{...opts,now:n+1000}),"busy");
  assert.equal(await scanOne(db,{...opts,now:n+61000,fetchReceipt:async()=>receipt}),"window");
- assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v15").get().n,1);
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v16").get().n,1);
  assert.equal(await scanOne(db,{...opts,now:n+122000,fetchReceipt:async()=>receipt}),"window");
- assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v15").get().n,1);
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v16").get().n,1);
  assert.throws(()=>parseScanPage({success:true,data:Array(PAGE_LIMIT).fill(index.data[0])},{from:now,to:n,cursor:""}));
  const u=new URL(scanURL({from:now,to:n,cursor:"opaque"}));assert.equal(u.searchParams.get("fingerprint"),"opaque");assert.equal(u.searchParams.get("only_confirmed"),"true");raw.close();
 });
@@ -100,7 +100,7 @@ test("real cryptographic invoice signature binds sender, amount and nonce; repla
  assert.equal(await verifySharedChallenge(db,a.id,signed,recover,hash,now+200),true);
  assert.equal(await verifySharedChallenge(db,a.id,signed,recover,hash,now+201),false);
  assert.equal(await recordSharedEvent(db,event(a,"a".repeat(64),sender),now+3000),"authenticated");
- assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v15").get().n,1);
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v16").get().n,1);
  raw.close();
 });
 test("operator exchange review requires matching claim and confirmed timely event, with exactly one delivery",async()=>{
@@ -113,8 +113,8 @@ test("operator exchange review requires matching claim and confirmed timely even
  assert.equal(await approveExchangeReview(db,{invoiceId:b.id,eventId:e.event_id,evidenceDigest:"1".repeat(64),now:now+4000}),"not-eligible");
  assert.equal(await approveExchangeReview(db,{invoiceId:a.id,eventId:e.event_id,evidenceDigest:"1".repeat(64),now:now+4000}),"approved");
  assert.equal(await approveExchangeReview(db,{invoiceId:a.id,eventId:e.event_id,evidenceDigest:"1".repeat(64),now:now+4001}),"already-approved");
- assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v15").get().n,1);
- assert.equal(raw.prepare("SELECT state FROM shared_invoices_v15 WHERE id=?").get(a.id).state,"paid");
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v16").get().n,1);
+ assert.equal(raw.prepare("SELECT state FROM shared_invoices_v16 WHERE id=?").get(a.id).state,"paid");
  assert.equal((await exchangeReviewQueue(db)).length,0);raw.close();
 });
 test("late or conflicting exchange claims cannot approve payment",async()=>{
@@ -123,7 +123,7 @@ test("late or conflicting exchange claims cannot approve payment",async()=>{
  await recordSharedEvent(db,e,now+3000);
  for(const [i,r] of [[a,"one"],[b,"two"]])await submitExchangeClaim(db,{invoiceId:i.id,txid:tx,provider:"Example Exchange",withdrawalRef:r,now:now+3500});
  assert.equal(await approveExchangeReview(db,{invoiceId:a.id,eventId:e.event_id,evidenceDigest:"1".repeat(64),now:now+4000}),"not-eligible");
- assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v15").get().n,0);raw.close();
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v16").get().n,0);raw.close();
 });
 
 test("paid document recovery requires verified buyer, one-time code, and unheld delivery",async()=>{
@@ -131,8 +131,8 @@ test("paid document recovery requires verified buyer, one-time code, and unheld 
  const a=await make(db,1),b=await make(db,2),sender="b".repeat(40);
  await createSharedChallenge(db,a.id,sender,"1".repeat(64),now+100);await verifySharedChallenge(db,a.id,sig,async()=>sender,hash,now+200);
  await recordSharedEvent(db,event(a,"a".repeat(64),sender),now+3000);
- await db.prepare("INSERT INTO shared_document_archive_v15(invoice_id,pdf_base64,created_at) VALUES(?,?,?)").bind(a.id,"fixture",now+3500).run();
- await db.prepare("UPDATE shared_delivery_v15 SET state='unknown' WHERE invoice_id=?").bind(a.id).run();
+ await db.prepare("INSERT INTO shared_document_archive_v16(invoice_id,pdf_base64,created_at) VALUES(?,?,?)").bind(a.id,"fixture",now+3500).run();
+ await db.prepare("UPDATE shared_delivery_v16 SET state='unknown' WHERE invoice_id=?").bind(a.id).run();
  const args={id:"1".repeat(64),invoiceId:a.id,email:"demo@example.invalid",codeHash:"2".repeat(64),ipHash:"3".repeat(64),now:now+4000};
  assert.equal(await reserveRecovery(db,{...args,email:"wrong@example.invalid"}),null);
  assert.equal(await reserveRecovery(db,{...args,invoiceId:b.id}),null);
@@ -143,7 +143,7 @@ test("paid document recovery requires verified buyer, one-time code, and unheld 
  assert.equal((await consumeRecovery(db,{id:args.id,codeHash:args.codeHash,now:now+5000})).pdf_base64,"fixture");
  assert.equal(await consumeRecovery(db,{id:args.id,codeHash:args.codeHash,now:now+5001}),null);
  const another={...args,id:"5".repeat(64)};assert.ok(await reserveRecovery(db,another));await markRecoverySent(db,another.id,true);
- await db.prepare("UPDATE shared_delivery_v15 SET state='review' WHERE invoice_id=?").bind(a.id).run();
+ await db.prepare("UPDATE shared_delivery_v16 SET state='review' WHERE invoice_id=?").bind(a.id).run();
  assert.equal(await consumeRecovery(db,{id:another.id,codeHash:args.codeHash,now:now+5000}),null);
  raw.close();
 });
@@ -156,14 +156,14 @@ test("receipt intake is idempotent and never grants payment; duplicate transacti
  assert.equal((await submitReceipt(db,{...args,invoiceId:b.id})).status,"review-required");
  const second=await submitReceipt(db,{...args,invoiceId:b.id,digest:"c".repeat(64)});assert.ok(second.serial>first.serial);
  assert.equal((await receiptQueue(db))[0].claims,2);
- assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v15").get().n,0);
- assert.equal(raw.prepare("SELECT state FROM shared_invoices_v15 WHERE id=?").get(a.id).state,"waiting");
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v16").get().n,0);
+ assert.equal(raw.prepare("SELECT state FROM shared_invoices_v16 WHERE id=?").get(a.id).state,"waiting");
  const alert=await claimReceiptAlert(db,now+4000);assert.equal(alert.serial,first.serial);
  assert.equal((await claimReceiptAlert(db,now+4001)).serial,second.serial);
  await finishReceiptAlert(db,first.serial,"accepted",now+4002);
  assert.equal(await claimReceiptAlert(db,now+4003),null);
  assert.equal(await claimReceiptAlert(db,now+700000),null);
- assert.equal(raw.prepare("SELECT alert_state FROM receipt_intake_v15 WHERE serial=?").get(second.serial).alert_state,"unknown");
+ assert.equal(raw.prepare("SELECT alert_state FROM receipt_intake_v16 WHERE serial=?").get(second.serial).alert_state,"unknown");
  assert.equal(receiptType(new Uint8Array(16)),null);
  assert.equal(receiptType(Uint8Array.from([255,216,255,...Array(11).fill(1),255,217])),"image/jpeg");raw.close();
 });
@@ -174,25 +174,25 @@ test("end-to-end simulated exchange order: receipt serial, owner alert, confirme
  const submitted=await submitReceipt(db,photo);assert.ok(submitted.serial);assert.equal((await submitReceipt(db,photo)).serial,submitted.serial);
  await submitExchangeClaim(db,{invoiceId:a.id,txid:tx,provider:"Fixture Exchange",withdrawalRef:"fixture-withdrawal-001",now:now+3001});
  const alert=await claimReceiptAlert(db,now+3002);assert.equal(alert.serial,submitted.serial);await finishReceiptAlert(db,alert.serial,"accepted",now+3003);
- assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v15").get().n,0);
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v16").get().n,0);
  const simulatedSolidReceipt={id:tx,blockNumber:1,blockTimeStamp:at,receipt:{result:"SUCCESS"},log:[{address:"a614f803b6fd780986a42c78ec9c7f77e6ded13c",topics:["ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef","0".repeat(24)+payer,"0".repeat(24)+RECIPIENT],data:BigInt(a.amount).toString(16).padStart(64,"0")}]};
  const events=extractSharedEvents(simulatedSolidReceipt,tx);assert.equal(events.length,1);
  assert.equal(await recordSharedEvent(db,events[0],now+4000),"candidate");
- assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v15").get().n,0);
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v16").get().n,0);
  assert.equal((await exchangeReviewQueue(db))[0].event_id,events[0].event_id);
  // Simulated operator decision; never evidence of a real withdrawal.
  const approval={invoiceId:a.id,eventId:events[0].event_id,evidenceDigest:"d".repeat(64),now:now+5000};
  assert.equal(await approveExchangeReview(db,approval),"approved");assert.equal(await approveExchangeReview(db,approval),"already-approved");
- assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v15").get().n,1);
- assert.equal(raw.prepare("SELECT state FROM shared_delivery_v15 WHERE invoice_id=?").get(a.id).state,"pending");
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v16").get().n,1);
+ assert.equal(raw.prepare("SELECT state FROM shared_delivery_v16 WHERE invoice_id=?").get(a.id).state,"pending");
  // Simulate successful rendering and mail provider response; do not contact external services.
- await db.prepare("INSERT INTO shared_document_archive_v15(invoice_id,pdf_base64,created_at) VALUES(?,?,?)").bind(a.id,"fixture-pdf",now+6000).run();
- await db.prepare("UPDATE shared_delivery_v15 SET state='accepted' WHERE invoice_id=?").bind(a.id).run();
+ await db.prepare("INSERT INTO shared_document_archive_v16(invoice_id,pdf_base64,created_at) VALUES(?,?,?)").bind(a.id,"fixture-pdf",now+6000).run();
+ await db.prepare("UPDATE shared_delivery_v16 SET state='accepted' WHERE invoice_id=?").bind(a.id).run();
  const recovery={id:"1".repeat(64),invoiceId:a.id,email:"demo@example.invalid",codeHash:"2".repeat(64),ipHash:"3".repeat(64),now:now+7000};
  assert.ok(await reserveRecovery(db,recovery));await markRecoverySent(db,recovery.id,true);
  assert.equal((await consumeRecovery(db,{id:recovery.id,codeHash:recovery.codeHash,now:now+8000})).pdf_base64,"fixture-pdf");
  assert.equal(await consumeRecovery(db,{id:recovery.id,codeHash:recovery.codeHash,now:now+8001}),null);
- assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v15").get().n,1);raw.close();
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v16").get().n,1);raw.close();
 });
 test("private edition candidate includes only reviewed paid entries, cannot seal stale decisions and supports revocation",async()=>{
  const {raw,db}=adapter();await initDirectLedger(db);await initShared(db);await initEditorial(db);await initEdition(db);
@@ -216,8 +216,8 @@ test("buyer edition access requires one-time verified recovery and sealed editio
  const {raw,db}=adapter();await initDirectLedger(db);await initShared(db);await initEditorial(db);await initEdition(db);await initRecovery(db);await initEditionAccess(db);
  const a=await make(db,1),sender="b".repeat(40),id=uuid(99),token="a".repeat(64);
  await createSharedChallenge(db,a.id,sender,"1".repeat(64),now+100);await verifySharedChallenge(db,a.id,sig,async()=>sender,hash,now+200);await recordSharedEvent(db,event(a,"a".repeat(64),sender),now+3000);
- await db.prepare("INSERT INTO shared_document_archive_v15(invoice_id,pdf_base64,created_at) VALUES(?,?,?)").bind(a.id,"fixture-pdf",now+3001).run();
- await db.prepare("UPDATE shared_delivery_v15 SET state='accepted' WHERE invoice_id=?").bind(a.id).run();
+ await db.prepare("INSERT INTO shared_document_archive_v16(invoice_id,pdf_base64,created_at) VALUES(?,?,?)").bind(a.id,"fixture-pdf",now+3001).run();
+ await db.prepare("UPDATE shared_delivery_v16 SET state='accepted' WHERE invoice_id=?").bind(a.id).run();
  const recovery={id:"1".repeat(64),invoiceId:a.id,email:"demo@example.invalid",codeHash:"2".repeat(64),ipHash:"3".repeat(64),now:now+4000};
  assert.ok(await reserveRecovery(db,recovery));await markRecoverySent(db,recovery.id,true);
  const grant={id:token,recoveryId:recovery.id,codeHash:recovery.codeHash,now:now+5000};
@@ -233,8 +233,8 @@ test("buyer edition access requires one-time verified recovery and sealed editio
  assert.ok(await sealEdition(db,id));
  const page=await buyerEditionPage(db,{id:token,now:now+7000});assert.equal(page.state,"available");assert.equal(page.entries.length,1);assert.deepEqual(Object.keys(page.entries[0]).sort(),["country","lang","message","name","position"]);
  assert.equal(await buyerEditionPage(db,{id:token,now:now+1805001}),null);
- await db.prepare("UPDATE shared_delivery_v15 SET state='hold' WHERE invoice_id=?").bind(a.id).run();assert.equal(await buyerEditionPage(db,{id:token,now:now+8000}),null);
- await db.prepare("UPDATE shared_delivery_v15 SET state='accepted' WHERE invoice_id=?").bind(a.id).run();assert.equal(await revokeEdition(db,id),true);
+ await db.prepare("UPDATE shared_delivery_v16 SET state='hold' WHERE invoice_id=?").bind(a.id).run();assert.equal(await buyerEditionPage(db,{id:token,now:now+8000}),null);
+ await db.prepare("UPDATE shared_delivery_v16 SET state='accepted' WHERE invoice_id=?").bind(a.id).run();assert.equal(await revokeEdition(db,id),true);
  assert.equal((await buyerEditionPage(db,{id:token,now:now+9000})).state,"not-released");raw.close();
 });
 test("owner transfer diagnostic is isolated, requires exact amount sender and window, and confirms once",async()=>{
@@ -250,7 +250,7 @@ test("owner transfer diagnostic is isolated, requires exact amount sender and wi
  assert.equal(await confirmOwnerTransfer(db,row,receipt,tx,at),true);
  assert.equal(await confirmOwnerTransfer(db,row,receipt,tx,at),false);
  assert.equal((await createOwnerTransfer(db,sender,at)).state,"confirmed");
- assert.equal(raw.prepare("SELECT COUNT(*) n FROM sqlite_schema WHERE name='shared_invoices_v15'").get().n,0);raw.close();
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM sqlite_schema WHERE name='shared_invoices_v16'").get().n,0);raw.close();
 });
 test("owner KuCoin diagnostic matches net incoming amount without asserting sender ownership and records only once",async()=>{
  const {raw,db}=adapter();await initOwnerKucoin(db);
@@ -264,5 +264,5 @@ test("owner KuCoin diagnostic matches net incoming amount without asserting send
  assert.equal(await confirmOwnerKucoin(db,row,receipt,tx,"withdrawal-fixture",at),true);
  assert.equal(await confirmOwnerKucoin(db,row,receipt,tx,"withdrawal-fixture",at),false);
  assert.equal((await createOwnerKucoin(db,at)).state,"confirmed");
- assert.equal(raw.prepare("SELECT COUNT(*) n FROM sqlite_schema WHERE name='shared_invoices_v15'").get().n,0);raw.close();
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM sqlite_schema WHERE name='shared_invoices_v16'").get().n,0);raw.close();
 });
