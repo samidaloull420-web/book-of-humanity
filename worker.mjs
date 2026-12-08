@@ -1,3 +1,4 @@
+import { initEditorial } from "./editorial.mjs";
 import { initShared,reserveShared,capacity as sharedCapacity,formatAmount as sharedFormatAmount,createSharedChallenge,verifySharedChallenge,extractSharedEvents,recordSharedEvent,submitExchangeClaim } from "./shared-wallet.mjs";
 import { initDirectLedger,reserveDirectInvoice,bindDirectAddress,settleDirectReceipt } from "./direct-commerce.mjs";
 import { humanityCampaignPrice } from "./campaign-pricing.mjs";
@@ -2251,15 +2252,18 @@ async function handleHumanityLaunchAdmin(request,env){
  ["اعتماد قانونية التحصيل والسحب — إعداد يدوي وليس إثباتاً مستقلاً",env.HUMANITY_MERCHANT_APPROVAL==="verified-merchant-and-withdrawal"],
  ["موعد الحملة معرّف",humanityCampaignPrice(env.HUMANITY_CAMPAIGN_START_UTC).state!=="unscheduled"],
  ["تفعيل التسجيل المباشر",humanityDirectRegistrationApproved(env)],
- ["تفعيل التحصيل المباشر",humanityDirectCheckoutApproved(env)],
- ["تفعيل تسليم الوثائق المباشر",humanityDirectFulfillmentApproved(env)],
- ["التسوية الدورية المباشرة — لم تعتمد بعد",false]
+ ["تفعيل التحصيل بالمحفظة المشتركة",humanitySharedCheckoutApproved(env)],
+ ["تفعيل تسليم الوثائق بالمحفظة المشتركة",humanitySharedFulfillmentApproved(env)],
+ ["التسوية الدورية للمدفوعات — لم تعتمد بعد",false],
+ ["إثبات دفعات منصات التداول — لا يزال للمراجعة",false],
+ ["اختبار دورة شراء حقيقية واعتماد الإصدار المشترك — لم يكتملا",false]
  ];
- let schema=false,wallet=false,tron=false;
+ let schema=false,shared=false,editorial=false,wallet=false,tron=false;
  try{await humanityDirectRegistrationSchema(env.DB);schema=true}catch{}
- try{watchOnlyTronNode(env.HUMANITY_DIRECT_WALLET_XPUB);wallet=true}catch{}
+ try{await initShared(env.DB);shared=true;await initEditorial(env.DB);editorial=true}catch{}
+ try{wallet=await base58TronAddress(recipientHex)==="TXbk4xLduGjzcDdqg5iyVkzxrxbbA7hMV1"}catch{}
  tron=!!env.TRON_GRID_API_KEY;
- checks.push(["إنشاء جداول التسجيل والفواتير والتسليم الجديدة",schema],["مفتاح اشتقاق العناوين العام — صحة البنية فقط، لا يثبت السيطرة على الأموال",wallet],["مفتاح مزود قراءة شبكة TRON — وجوده فقط",tron]);
+ checks.push(["إنشاء جداول التسجيل والفواتير والتسليم الجديدة",schema],["جداول الفواتير المشتركة والمراجعة والتسليم",shared],["جداول تحرير الكتاب والتصدير",editorial],["مطابقة عنوان الاستقبال العام — لا يثبت السيطرة على الأموال",wallet],["مفتاح مزود قراءة شبكة TRON — وجوده فقط",tron]);
  return pilotPage('<h2>جاهزية الإطلاق — فحص الإعدادات</h2><ul>'+checks.map(([label,ok])=>'<li>'+(ok?'✓ ':'✗ ')+esc(label)+'</li>').join("")+'</ul><p>هذا فحص إعدادات، وليس اختبار دفع حقيقي أو تحققاً قانونياً. لا تغيّر مفاتيح التفعيل قبل اعتماد الشروط واختبار دورة الدفع والسحب والتسليم.</p>'+formHTML);
 }
 
