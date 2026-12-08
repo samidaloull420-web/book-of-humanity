@@ -24,7 +24,7 @@ export function parseScanPage(body,window){
  return {ids:[...ids],next};
 }
 export async function initScan(db){
- await db.prepare("CREATE TABLE IF NOT EXISTS shared_scan_v15(id INTEGER PRIMARY KEY CHECK(id=1),watermark INTEGER NOT NULL,window_from INTEGER,window_to INTEGER,cursor TEXT NOT NULL DEFAULT '',lease_until INTEGER NOT NULL DEFAULT 0,lease_id TEXT NOT NULL DEFAULT '',retry_after INTEGER NOT NULL DEFAULT 0,failures INTEGER NOT NULL DEFAULT 0,last_success INTEGER)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS shared_scan_v16(id INTEGER PRIMARY KEY CHECK(id=1),watermark INTEGER NOT NULL,window_from INTEGER,window_to INTEGER,cursor TEXT NOT NULL DEFAULT '',lease_until INTEGER NOT NULL DEFAULT 0,lease_id TEXT NOT NULL DEFAULT '',retry_after INTEGER NOT NULL DEFAULT 0,failures INTEGER NOT NULL DEFAULT 0,last_success INTEGER)").run();
 }
 // One bounded page per invocation; cursor retained on failure, no fund movement.
 // A recent overlap mitigates index delay, but does not establish completeness of
@@ -32,17 +32,17 @@ export async function initScan(db){
 export async function scanOne(db,{start,fetchPage,fetchReceipt,now=Date.now(),leaseId}){
  if(!Number.isSafeInteger(start)||start<0||!Number.isSafeInteger(now)||!hex64.test(leaseId||""))throw Error("invalid scan config");
  await initScan(db);
- await db.prepare("INSERT OR IGNORE INTO shared_scan_v15(id,watermark) VALUES(1,?)").bind(start).run();
- const claim=await db.prepare("UPDATE shared_scan_v15 SET lease_id=?,lease_until=? WHERE id=1 AND lease_until<=? AND retry_after<=?").bind(leaseId,now+180000,now,now).run();
+ await db.prepare("INSERT OR IGNORE INTO shared_scan_v16(id,watermark) VALUES(1,?)").bind(start).run();
+ const claim=await db.prepare("UPDATE shared_scan_v16 SET lease_id=?,lease_until=? WHERE id=1 AND lease_until<=? AND retry_after<=?").bind(leaseId,now+180000,now,now).run();
  if(Number(claim.meta?.changes)!==1)return "busy";
  try{
-  const state=await db.prepare("SELECT * FROM shared_scan_v15 WHERE id=1 AND lease_id=?").bind(leaseId).first();
+  const state=await db.prepare("SELECT * FROM shared_scan_v16 WHERE id=1 AND lease_id=?").bind(leaseId).first();
   if(!state)throw Error("lease");
   let from=state.window_from,to=state.window_to,cursor=state.cursor;
   if(from===null||to===null){
-   if(state.watermark>=now-LAG){await db.prepare("UPDATE shared_scan_v15 SET lease_until=0 WHERE id=1 AND lease_id=?").bind(leaseId).run();return "caught-up";}
+   if(state.watermark>=now-LAG){await db.prepare("UPDATE shared_scan_v16 SET lease_until=0 WHERE id=1 AND lease_id=?").bind(leaseId).run();return "caught-up";}
    from=Math.max(start,state.watermark-OVERLAP);to=Math.min(state.watermark+WINDOW,now-LAG);cursor="";
-   await db.prepare("UPDATE shared_scan_v15 SET window_from=?,window_to=?,cursor='' WHERE id=1 AND lease_id=?").bind(from,to,leaseId).run();
+   await db.prepare("UPDATE shared_scan_v16 SET window_from=?,window_to=?,cursor='' WHERE id=1 AND lease_id=?").bind(from,to,leaseId).run();
   }
   const page=parseScanPage(await fetchPage(scanURL({from,to,cursor})),{from,to,cursor});
   for(const txid of page.ids){
@@ -50,11 +50,11 @@ export async function scanOne(db,{start,fetchPage,fetchReceipt,now=Date.now(),le
    if(!events.length||events.length>100)throw Error("receipt not ready or oversized");
    for(const e of events)await recordSharedEvent(db,e,now);
   }
-  if(page.next)await db.prepare("UPDATE shared_scan_v15 SET cursor=?,lease_until=0,failures=0,retry_after=0,last_success=? WHERE id=1 AND lease_id=?").bind(page.next,now,leaseId).run();
-  else await db.prepare("UPDATE shared_scan_v15 SET watermark=?,window_from=NULL,window_to=NULL,cursor='',lease_until=0,failures=0,retry_after=0,last_success=? WHERE id=1 AND lease_id=?").bind(to,now,leaseId).run();
+  if(page.next)await db.prepare("UPDATE shared_scan_v16 SET cursor=?,lease_until=0,failures=0,retry_after=0,last_success=? WHERE id=1 AND lease_id=?").bind(page.next,now,leaseId).run();
+  else await db.prepare("UPDATE shared_scan_v16 SET watermark=?,window_from=NULL,window_to=NULL,cursor='',lease_until=0,failures=0,retry_after=0,last_success=? WHERE id=1 AND lease_id=?").bind(to,now,leaseId).run();
   return page.next?"page":"window";
  }catch{
-  await db.prepare("UPDATE shared_scan_v15 SET lease_until=0,failures=MIN(failures+1,10),retry_after=?+MIN(3600000,60000*(1 << MIN(failures,6))) WHERE id=1 AND lease_id=?").bind(now,leaseId).run();
+  await db.prepare("UPDATE shared_scan_v16 SET lease_until=0,failures=MIN(failures+1,10),retry_after=?+MIN(3600000,60000*(1 << MIN(failures,6))) WHERE id=1 AND lease_id=?").bind(now,leaseId).run();
   return "retry";
  }
 }

@@ -1,6 +1,6 @@
 export function humanityCampaignPrice(startUTC,now=Date.now()){
- const durationDays=30,dayMs=86400000;
- const base={currency:"USDT",network:"TRC20",durationDays,firstDayUSDT:10,lastDayUSDT:39,paymentEnabled:false};
+ const durationDays=34,dayMs=86400000;
+ const base={currency:"USDT",network:"TRC20",durationDays,firstDayUSDT:10,lastDayUSDT:43,paymentEnabled:false};
  if(typeof startUTC!=="string"||!/^\d{4}-\d{2}-\d{2}T00:00:00Z$/.test(startUTC)||!Number.isFinite(now))return {...base,state:"unscheduled",startUTC:null,endUTC:null,day:null,priceUSDT:null,nextChangeUTC:null};
  const start=Date.parse(startUTC);
  if(!Number.isFinite(start)||new Date(start).toISOString()!==startUTC.replace("Z",".000Z"))return {...base,state:"unscheduled",startUTC:null,endUTC:null,day:null,priceUSDT:null,nextChangeUTC:null};

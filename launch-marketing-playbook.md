@@ -10,8 +10,8 @@ Status: creative package ready for review; do not advertise active sales until t
 An original collective work assembled from approved human messages, with one designated master edition intended for auction. A participant receives personalized digital documents and shared edition access, not ownership, investment returns, or auction proceeds. No auction house, record, attendance, buyer or price is confirmed.
 
 ## Pricing communication
-Planned launch price: 10 USDT on day 1, increasing 1 USDT per UTC day to 39 USDT on day 30. Disclose exact invoice amount and separate wallet/exchange fees. Do not announce a start date or claim sales are live before actual approval.
-السعر المخطط: 10 USDT في اليوم الأول، وزيادة 1 USDT يومياً حتى 39 USDT في اليوم الثلاثين. تُعرض قيمة الفاتورة النهائية والرسوم بوضوح.
+Planned launch price: 10 USDT on day 1, increasing 1 USDT per UTC day to 43 USDT on day 34. Disclose exact invoice amount and separate wallet/exchange fees. Do not announce a start date or claim sales are live before actual approval.
+السعر المخطط: 10 USDT في اليوم الأول، وزيادة 1 USDT يومياً حتى 43 USDT في اليوم الرابع والثلاثين. تُعرض قيمة الفاتورة النهائية والرسوم بوضوح.
 
 ## Campaign creative
 ### 30-second vertical video (EN)
@@ -37,13 +37,13 @@ These are creative metaphors, not a guarantee of permanent preservation.
 5. Countdown: source from server UTC; do not show a fabricated countdown or scarcity. Explain daily pricing and the final payable amount honestly.
 6. Auction story: publish provenance, master-edition definition, licensing and intended auction mechanism once verified. Never announce a partnership or successful sale before it exists.
 
-## 30-day editorial rhythm
+## 34-day editorial rhythm
 Days 1–5: origin story, message challenge, sample page, how it works, FAQ.
 Days 6–10: hope, family, languages, peace, what we leave behind.
 Days 11–15: creator interviews, consented participant stories, behind the design, accessibility, FAQ.
 Days 16–20: the original master, how messages are moderated, how documents work, genuine milestones, community voices.
 Days 21–25: messages to future generations, creator duets, languages, verified progress, transparent deadline.
-Days 26–30: final reminders with actual remaining time, how to submit, publication expectations, last-day reminder and close.
+Days 26–34: final reminders with actual remaining time, how to submit, publication expectations, last-day reminder and close.
 After campaign: verified outcomes, moderation and assembly updates, release and provenance. No fabricated participation numbers.
 
 ## Distribution and measurement

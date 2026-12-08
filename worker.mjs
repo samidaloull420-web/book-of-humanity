@@ -1682,7 +1682,7 @@ function humanityCommercialPreview(request){
  const lang=url.searchParams.get("lang")==="ar"?"ar":"en",ar=lang==="ar",t=(en,a)=>esc(ar?a:en);
  const options=[["ar","العربية"],["en","English"]].map(([k,v])=>'<a href="/register?lang='+k+'" '+(k===lang?'aria-current="page"':'')+'>'+esc(v)+'</a>').join(" ");
  const rules=[
- ["Digital product","منتج رقمي","The planned 30-day campaign price starts at 10 USDT on day 1 and increases by 1 USDT each day, reaching 39 USDT on day 30 (TRON / TRC20). A verified purchase is intended to include a printable personal page and participation certificate, plus a personalized cover and access to the shared digital edition. It is not a donation, investment or physical book.","يبدأ سعر الحملة المخطط لها من 10 USDT في اليوم الأول، ويزداد بمقدار 1 USDT يومياً حتى 39 USDT في اليوم الثلاثين (TRON / TRC20). يشمل الشراء المؤكد وفق الخطة صفحة شخصية قابلة للطباعة وشهادة مشاركة وغلافاً شخصياً والوصول إلى الإصدار الرقمي المشترك. ليس تبرعاً أو استثماراً أو كتاباً ورقياً."],
+ ["Digital product","منتج رقمي","The planned 34-day campaign price starts at 10 USDT on day 1 and increases by 1 USDT each day, reaching 43 USDT on day 34 (TRON / TRC20). A verified purchase is intended to include a printable personal page and participation certificate, plus a personalized cover and access to the shared digital edition. It is not a donation, investment or physical book.","يبدأ سعر الحملة المخطط لها من 10 USDT في اليوم الأول، ويزداد بمقدار 1 USDT يومياً حتى 43 USDT في اليوم الرابع والثلاثين (TRON / TRC20). يشمل الشراء المؤكد وفق الخطة صفحة شخصية قابلة للطباعة وشهادة مشاركة وغلافاً شخصياً والوصول إلى الإصدار الرقمي المشترك. ليس تبرعاً أو استثماراً أو كتاباً ورقياً."],
  ["One original and auction","النسخة الأصلية والمزاد","The project plans to assemble approved contributions into one designated original digital master and offer it at auction. All auction proceeds belong to the project; participants receive no ownership, royalties, financial returns or share of proceeds. Participant digital access and personal documents are not additional originals. No sale or sale price is guaranteed.","يخطط المشروع لجمع المشاركات المعتمدة في نسخة رقمية أصلية مرجعية واحدة وطرحها للبيع في مزاد. تعود حصيلة المزاد للمشروع ولا تمنح المشاركة ملكية أو حقوق عوائد أو أرباحاً مالية أو حصة من الحصيلة. لا يُعد الوصول الرقمي والوثائق الشخصية نسخاً أصلية إضافية. لا يوجد ضمان لإتمام البيع أو سعره."],
  ["Delivery and release","التسليم والإصدار","Personal documents are intended to be available after verified payment. The shared edition release date will be confirmed after the campaign launch date and duration are set. Final delivery deadlines, access period and remedies for delays must be published before sales.","يُخطط لإتاحة الوثائق الشخصية بعد تأكيد الدفع. سيُحدد موعد الإصدار المشترك بعد تثبيت موعد انطلاق الحملة ومدتها. يجب نشر مواعيد التسليم النهائية ومدة الوصول وآلية معالجة التأخير قبل البيع."],
  ["Publication permission","إذن النشر","Participants must have the right to submit their text and any optional image. They must explicitly approve publication of the chosen display name, country and message. The planned permission is non-exclusive and limited to preparing and distributing the edition. Marketing reuse requires separate permission.","يجب أن يمتلك المشارك حق تقديم النص وأي صورة اختيارية. ويجب الموافقة صراحة على نشر اسم العرض والدولة والرسالة. الإذن المخطط غير حصري ومحدود بإعداد الإصدار وتوزيعه. الاستخدام التسويقي يحتاج إلى إذن منفصل."],
@@ -1692,7 +1692,7 @@ function humanityCommercialPreview(request){
  const rulesHTML=rules.map(r=>'<details><summary>'+t(r[0],r[1])+'</summary><p>'+t(r[2],r[3])+'</p></details>').join("");
  const html='<!doctype html><html lang="'+lang+'" dir="'+(ar?"rtl":"ltr")+'"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>'+t("Join the Founding Edition","شارك في الإصدار التأسيسي")+' | The Book of Humanity</title><style>'+
  ':root{color-scheme:dark;--gold:#e5ca91;--bg:#10151e;--panel:#19232f;--muted:#c2cbd5}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#f9f3e5;font:16px/1.7 system-ui,sans-serif}main{max-width:1060px;margin:auto;padding:24px}a{color:var(--gold)}header{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;border-bottom:1px solid #ad915b55;padding-bottom:16px}header strong{letter-spacing:1px;font-size:13px}h1,h2{line-height:1.3;color:var(--gold)}h1{font-size:clamp(30px,5vw,52px);margin:22px 0 8px}h2{font-size:23px}p{color:var(--muted)}.warning{border:1px solid #bca16e;border-radius:10px;padding:13px;color:var(--gold)}.grid{display:grid;grid-template-columns:1.25fr .75fr;gap:20px;align-items:start;margin-top:25px}.panel{border:1px solid #415064;border-radius:14px;background:var(--panel);padding:24px}.panel h2{margin-top:0}label{display:block;margin:14px 0 5px}input:not([type=checkbox]),textarea,select{display:block;width:100%;padding:11px;border:1px solid #607080;border-radius:7px;background:var(--bg);color:#fff;font:inherit}textarea{min-height:120px;resize:vertical}.checks label{display:flex;align-items:flex-start;gap:9px;font-size:14px;color:#dce1e7}.checks input{flex:none;margin-top:8px}button{width:100%;padding:14px;border:0;border-radius:8px;font:700 16px system-ui;background:var(--gold);color:var(--bg);opacity:.55;cursor:not-allowed;margin-top:15px}.price{font:56px Georgia,serif;color:var(--gold);margin:10px 0}.price span{font:18px system-ui}.step{font-size:13px;color:var(--gold);letter-spacing:1px}.terms{margin-top:24px}details{border-bottom:1px solid #465365;padding:12px 0}summary{cursor:pointer;font-weight:650}details p{margin:8px 0}footer{margin-top:24px;border-top:1px solid #465365;padding-top:15px;font-size:13px}small{color:var(--muted)}@media(max-width:720px){main{padding:16px}.grid{grid-template-columns:1fr}.panel{padding:18px}}'+
- '</style></head><body><main><header><strong>THE BOOK OF HUMANITY</strong><nav>'+options+' · <a href="/">'+t("Home","الرئيسية")+'</a></nav></header><h1>'+t("Your place in the Book of Humanity","مكانك في كتاب البشرية")+'</h1><p>'+t("One person. One message. One shared human story.","إنسان واحد. رسالة واحدة. حكاية بشرية مشتركة.")+'</p><p class="warning">'+t("Registration interface preview only. Sales are closed. Do not enter real personal information or send any funds.","معاينة واجهة التسجيل فقط. المبيعات مغلقة. لا تدخل معلومات شخصية حقيقية ولا ترسل أي أموال.")+'</p><div class="grid"><section class="panel"><div class="step">'+t("STEP 1 / 3 · REGISTRATION","الخطوة 1 / 3 · التسجيل")+'</div><h2>'+t("Create your page","أنشئ صفحتك")+'</h2><fieldset disabled style="border:0;margin:0;padding:0;min-width:0"><label for="name">'+t("Display name or nickname","اسم العرض أو الاسم المستعار")+'</label><input id="name" maxlength="100" autocomplete="off" placeholder="'+t("Sample name","اسم تجريبي")+'"><label for="country">'+t("Country","الدولة")+'</label><input id="country" maxlength="80" autocomplete="off"><label for="message">'+t("Your message to humanity (500 characters)","رسالتك للبشرية (500 حرف)")+'</label><textarea id="message" maxlength="500"></textarea><label for="email">'+t("Email address — not published","البريد الإلكتروني — لا ينشر")+'</label><input id="email" type="email" maxlength="254" autocomplete="off" dir="ltr"><label for="language">'+t("Document language","لغة الوثائق")+'</label><select id="language"><option>English</option><option>العربية</option></select><div class="checks"><label><input type="checkbox">'+t("I confirm I have the right to share this content and agree to publish my selected display name, country and message under the final publication terms.","أؤكد امتلاكي حق مشاركة المحتوى وأوافق على نشر اسم العرض والدولة والرسالة وفق شروط النشر النهائية.")+'</label><label><input type="checkbox">'+t("I accept the final purchase and privacy terms when published.","أوافق على شروط الشراء والخصوصية النهائية عند نشرها.")+'</label></div><button type="button">'+t("Verify email — not yet available","تحقق من البريد — غير متاح بعد")+'</button></fieldset><small>'+t("All fields are disabled. Nothing is collected by this interface.","الحقول معطلة. لا تجمع هذه الواجهة أي بيانات.")+'</small></section><aside class="panel"><div class="step">'+t("ORDER SUMMARY","ملخص الطلب")+'</div><div class="price" dir="ltr">10–39 <span>USDT</span></div><p>'+t("Day 1: 10 USDT · Day 30: 39 USDT · TRC20","اليوم الأول: 10 USDT · اليوم الثلاثون: 39 USDT · TRC20")+'</p><p>'+t("Personal certificate + printable page + personalized cover + shared digital edition.","شهادة شخصية + صفحة قابلة للطباعة + غلاف شخصي + الإصدار الرقمي المشترك.")+'</p><hr><p>'+t("Step 2: Verify email. Step 3: View a unique invoice after the commercial service opens.","الخطوة 2: تحقق البريد. الخطوة 3: عرض فاتورة مستقلة بعد افتتاح الخدمة التجارية.")+'</p><small>'+t("Payment and network fees are not yet finalized. No payment address is displayed.","رسوم الدفع والشبكة غير نهائية بعد. لا يظهر عنوان للدفع.")+'</small></aside></div><section class="panel terms" id="terms"><h2>'+t("Draft participation terms","مسودة شروط المشاركة")+'</h2><p class="warning">'+t("For review only. These are not operative sales terms. Final policies, merchant identity, eligibility and refund rules require approval before purchase.","للمراجعة فقط. ليست شروط بيع نافذة. تتطلب السياسات النهائية وهوية التاجر والأهلية وقواعد الاسترداد اعتماداً قبل الشراء.")+'</p>'+rulesHTML+'</section><footer><a href="mailto:support@onehumanitybook.com">support@onehumanitybook.com</a><p>'+t("Founding Edition 2026–2027 · Preview only","الإصدار التأسيسي 2026–2027 · معاينة فقط")+'</p></footer></main></body></html>';
+ '</style></head><body><main><header><strong>THE BOOK OF HUMANITY</strong><nav>'+options+' · <a href="/">'+t("Home","الرئيسية")+'</a></nav></header><h1>'+t("Your place in the Book of Humanity","مكانك في كتاب البشرية")+'</h1><p>'+t("One person. One message. One shared human story.","إنسان واحد. رسالة واحدة. حكاية بشرية مشتركة.")+'</p><p class="warning">'+t("Registration interface preview only. Sales are closed. Do not enter real personal information or send any funds.","معاينة واجهة التسجيل فقط. المبيعات مغلقة. لا تدخل معلومات شخصية حقيقية ولا ترسل أي أموال.")+'</p><div class="grid"><section class="panel"><div class="step">'+t("STEP 1 / 3 · REGISTRATION","الخطوة 1 / 3 · التسجيل")+'</div><h2>'+t("Create your page","أنشئ صفحتك")+'</h2><fieldset disabled style="border:0;margin:0;padding:0;min-width:0"><label for="name">'+t("Display name or nickname","اسم العرض أو الاسم المستعار")+'</label><input id="name" maxlength="100" autocomplete="off" placeholder="'+t("Sample name","اسم تجريبي")+'"><label for="country">'+t("Country","الدولة")+'</label><input id="country" maxlength="80" autocomplete="off"><label for="message">'+t("Your message to humanity (500 characters)","رسالتك للبشرية (500 حرف)")+'</label><textarea id="message" maxlength="500"></textarea><label for="email">'+t("Email address — not published","البريد الإلكتروني — لا ينشر")+'</label><input id="email" type="email" maxlength="254" autocomplete="off" dir="ltr"><label for="language">'+t("Document language","لغة الوثائق")+'</label><select id="language"><option>English</option><option>العربية</option></select><div class="checks"><label><input type="checkbox">'+t("I confirm I have the right to share this content and agree to publish my selected display name, country and message under the final publication terms.","أؤكد امتلاكي حق مشاركة المحتوى وأوافق على نشر اسم العرض والدولة والرسالة وفق شروط النشر النهائية.")+'</label><label><input type="checkbox">'+t("I accept the final purchase and privacy terms when published.","أوافق على شروط الشراء والخصوصية النهائية عند نشرها.")+'</label></div><button type="button">'+t("Verify email — not yet available","تحقق من البريد — غير متاح بعد")+'</button></fieldset><small>'+t("All fields are disabled. Nothing is collected by this interface.","الحقول معطلة. لا تجمع هذه الواجهة أي بيانات.")+'</small></section><aside class="panel"><div class="step">'+t("ORDER SUMMARY","ملخص الطلب")+'</div><div class="price" dir="ltr">10–43 <span>USDT</span></div><p>'+t("Day 1: 10 USDT · Day 34: 43 USDT · TRC20","اليوم الأول: 10 USDT · اليوم الرابع والثلاثون: 43 USDT · TRC20")+'</p><p>'+t("Personal certificate + printable page + personalized cover + shared digital edition.","شهادة شخصية + صفحة قابلة للطباعة + غلاف شخصي + الإصدار الرقمي المشترك.")+'</p><hr><p>'+t("Step 2: Verify email. Step 3: View a unique invoice after the commercial service opens.","الخطوة 2: تحقق البريد. الخطوة 3: عرض فاتورة مستقلة بعد افتتاح الخدمة التجارية.")+'</p><small>'+t("Payment and network fees are not yet finalized. No payment address is displayed.","رسوم الدفع والشبكة غير نهائية بعد. لا يظهر عنوان للدفع.")+'</small></aside></div><section class="panel terms" id="terms"><h2>'+t("Draft participation terms","مسودة شروط المشاركة")+'</h2><p class="warning">'+t("For review only. These are not operative sales terms. Final policies, merchant identity, eligibility and refund rules require approval before purchase.","للمراجعة فقط. ليست شروط بيع نافذة. تتطلب السياسات النهائية وهوية التاجر والأهلية وقواعد الاسترداد اعتماداً قبل الشراء.")+'</p>'+rulesHTML+'</section><footer><a href="mailto:support@onehumanitybook.com">support@onehumanitybook.com</a><p>'+t("Founding Edition 2026–2027 · Preview only","الإصدار التأسيسي 2026–2027 · معاينة فقط")+'</p></footer></main></body></html>';
  return new Response(request.method==="HEAD"?null:html,{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY","X-Robots-Tag":"noindex, nofollow","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"}});
 }
 
@@ -1778,9 +1778,9 @@ function humanityDirectRegistrationApproved(env){return false;}
 async function humanityDirectRegistrationSchema(db){
  await initDirectLedger(db);
  await db.batch([
-  db.prepare("CREATE TABLE IF NOT EXISTS direct_reg_sessions_v15(session_hash TEXT PRIMARY KEY,draft_id TEXT NOT NULL UNIQUE,email TEXT NOT NULL,name TEXT NOT NULL,country TEXT NOT NULL,message TEXT NOT NULL,lang TEXT NOT NULL CHECK(lang IN ('ar','en')),terms_version TEXT NOT NULL,consent_at INTEGER NOT NULL,ip_hash TEXT NOT NULL,otp_hash TEXT NOT NULL,expires_at INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL CHECK(state IN ('sending','sent','failed','verified')),verified_at INTEGER)"),
-  db.prepare("CREATE INDEX IF NOT EXISTS direct_reg_email_time_v15 ON direct_reg_sessions_v15(email,consent_at)"),
-  db.prepare("CREATE INDEX IF NOT EXISTS direct_reg_ip_time_v15 ON direct_reg_sessions_v15(ip_hash,consent_at)"),
+  db.prepare("CREATE TABLE IF NOT EXISTS direct_reg_sessions_v16(session_hash TEXT PRIMARY KEY,draft_id TEXT NOT NULL UNIQUE,email TEXT NOT NULL,name TEXT NOT NULL,country TEXT NOT NULL,message TEXT NOT NULL,lang TEXT NOT NULL CHECK(lang IN ('ar','en')),terms_version TEXT NOT NULL,consent_at INTEGER NOT NULL,ip_hash TEXT NOT NULL,otp_hash TEXT NOT NULL,expires_at INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL CHECK(state IN ('sending','sent','failed','verified')),verified_at INTEGER)"),
+  db.prepare("CREATE INDEX IF NOT EXISTS direct_reg_email_time_v16 ON direct_reg_sessions_v16(email,consent_at)"),
+  db.prepare("CREATE INDEX IF NOT EXISTS direct_reg_ip_time_v16 ON direct_reg_sessions_v16(ip_hash,consent_at)"),
  ]);
 }
 async function handleHumanityDirectRegistration(request,env,action){
@@ -1805,15 +1805,15 @@ async function handleHumanityDirectRegistration(request,env,action){
    const ipHash=await registrationDigest(secret,"ip-rate",ip),session=randomHex(32),sessionHash=await hashCode(session),draft=crypto.randomUUID(),code=registrationCode(),digest=await registrationDigest(secret,sessionHash,code);
    // Retain transient session data for at most a day when new registrations occur.
    // The operational retention and deletion schedule still requires approval.
-   await db.prepare("DELETE FROM direct_reg_sessions_v15 WHERE expires_at<?").bind(now-86400).run();
-   const claim=await db.prepare("INSERT INTO direct_reg_sessions_v15(session_hash,draft_id,email,name,country,message,lang,terms_version,consent_at,ip_hash,otp_hash,expires_at,state) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,'sending' WHERE (SELECT COUNT(*) FROM direct_reg_sessions_v15 WHERE email=? AND consent_at>=?)<3 AND (SELECT COUNT(*) FROM direct_reg_sessions_v15 WHERE ip_hash=? AND consent_at>=?)<10 AND (SELECT COUNT(*) FROM direct_reg_sessions_v15 WHERE consent_at>=?)<100").bind(sessionHash,draft,fields.email,fields.name,fields.country,fields.message,fields.lang,terms,now,ipHash,digest,now+900,fields.email,now-900,ipHash,now-900,now-3600).run();
+   await db.prepare("DELETE FROM direct_reg_sessions_v16 WHERE expires_at<?").bind(now-86400).run();
+   const claim=await db.prepare("INSERT INTO direct_reg_sessions_v16(session_hash,draft_id,email,name,country,message,lang,terms_version,consent_at,ip_hash,otp_hash,expires_at,state) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,'sending' WHERE (SELECT COUNT(*) FROM direct_reg_sessions_v16 WHERE email=? AND consent_at>=?)<3 AND (SELECT COUNT(*) FROM direct_reg_sessions_v16 WHERE ip_hash=? AND consent_at>=?)<10 AND (SELECT COUNT(*) FROM direct_reg_sessions_v16 WHERE consent_at>=?)<100").bind(sessionHash,draft,fields.email,fields.name,fields.country,fields.message,fields.lang,terms,now,ipHash,digest,now+900,fields.email,now-900,ipHash,now-900,now-3600).run();
    if(Number(claim.meta?.changes)!==1)return reply({error:"rate-limit"},429);
    let accepted=false;
    try{
     const res=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":"humanity-direct-reg-"+draft},redirect:"manual",signal:AbortSignal.timeout(10000),body:JSON.stringify({from:sender,to:[fields.email],subject:"The Book of Humanity - Email verification",text:fields.lang==="ar"?"رمز التحقق: "+code+" — صالح لمدة 15 دقيقة. لم يتم إنشاء فاتورة أو تحصيل أي مبلغ.":"Your verification code: "+code+" — valid for 15 minutes. No invoice or payment has been created."})});
     accepted=res.ok;
    }catch{}
-   await db.prepare("UPDATE direct_reg_sessions_v15 SET state=? WHERE session_hash=? AND state='sending'").bind(accepted?"sent":"failed",sessionHash).run();
+   await db.prepare("UPDATE direct_reg_sessions_v16 SET state=? WHERE session_hash=? AND state='sending'").bind(accepted?"sent":"failed",sessionHash).run();
    if(!accepted)return reply({error:"email-unconfirmed"},502);
    return reply({status:"verification-required",expires_in:900},200,session);
   }
@@ -1821,10 +1821,10 @@ async function handleHumanityDirectRegistration(request,env,action){
   if(!cookie||!/^\d{8}$/.test(code))return reply({error:"invalid-verification"},400);
   const hash=await hashCode(cookie[1]),digest=await registrationDigest(secret,hash,code);
   await db.batch([
-   db.prepare("UPDATE direct_reg_sessions_v15 SET attempts=attempts+1,state=CASE WHEN otp_hash=? THEN 'verified' ELSE state END,verified_at=CASE WHEN otp_hash=? THEN ? ELSE verified_at END,expires_at=CASE WHEN otp_hash=? THEN ? ELSE expires_at END WHERE session_hash=? AND state='sent' AND expires_at>=? AND attempts<5 AND terms_version=?").bind(digest,digest,now,digest,now+7200,hash,now,terms),
-   db.prepare("INSERT OR IGNORE INTO direct_verified_drafts_v15(id,session_hash,email,name,country,message,lang,terms_version,consent_at,verified_at) SELECT draft_id,session_hash,email,name,country,message,lang,terms_version,consent_at*1000,verified_at*1000 FROM direct_reg_sessions_v15 WHERE session_hash=? AND state='verified' AND otp_hash=? AND expires_at>=? AND terms_version=?").bind(hash,digest,now,terms)
+   db.prepare("UPDATE direct_reg_sessions_v16 SET attempts=attempts+1,state=CASE WHEN otp_hash=? THEN 'verified' ELSE state END,verified_at=CASE WHEN otp_hash=? THEN ? ELSE verified_at END,expires_at=CASE WHEN otp_hash=? THEN ? ELSE expires_at END WHERE session_hash=? AND state='sent' AND expires_at>=? AND attempts<5 AND terms_version=?").bind(digest,digest,now,digest,now+7200,hash,now,terms),
+   db.prepare("INSERT OR IGNORE INTO direct_verified_drafts_v16(id,session_hash,email,name,country,message,lang,terms_version,consent_at,verified_at) SELECT draft_id,session_hash,email,name,country,message,lang,terms_version,consent_at*1000,verified_at*1000 FROM direct_reg_sessions_v16 WHERE session_hash=? AND state='verified' AND otp_hash=? AND expires_at>=? AND terms_version=?").bind(hash,digest,now,terms)
   ]);
-  const row=await db.prepare("SELECT d.id,s.expires_at FROM direct_verified_drafts_v15 d JOIN direct_reg_sessions_v15 s ON s.session_hash=d.session_hash WHERE d.session_hash=? AND s.otp_hash=? AND s.expires_at>=? AND d.terms_version=?").bind(hash,digest,now,terms).first();
+  const row=await db.prepare("SELECT d.id,s.expires_at FROM direct_verified_drafts_v16 d JOIN direct_reg_sessions_v16 s ON s.session_hash=d.session_hash WHERE d.session_hash=? AND s.otp_hash=? AND s.expires_at>=? AND d.terms_version=?").bind(hash,digest,now,terms).first();
   if(!row)return reply({error:"verification-failed"},403);
   return reply({status:"verified-awaiting-checkout",draft_id:row.id,checkout_enabled:false},200,cookie[1],row.expires_at-now);
  }catch{return reply({error:"registration-unavailable"},503)}
@@ -1847,9 +1847,9 @@ async function handleHumanityDirectCheckout(request,env,action){
  const now=Date.now(),db=env.DB,terms=String(env.HUMANITY_TERMS_VERSION||"");
  try{
   const sessionHash=await hashCode(cookie[1]);
-  const draft=await db.prepare("SELECT d.id FROM direct_verified_drafts_v15 d JOIN direct_reg_sessions_v15 s ON s.session_hash=d.session_hash WHERE d.session_hash=? AND s.state='verified' AND s.expires_at>=? AND d.terms_version=?").bind(sessionHash,Math.floor(now/1000),terms).first();
+  const draft=await db.prepare("SELECT d.id FROM direct_verified_drafts_v16 d JOIN direct_reg_sessions_v16 s ON s.session_hash=d.session_hash WHERE d.session_hash=? AND s.state='verified' AND s.expires_at>=? AND d.terms_version=?").bind(sessionHash,Math.floor(now/1000),terms).first();
   if(!draft)return reply({error:"verification-required"},403);
-  let invoice=await db.prepare("SELECT * FROM direct_invoices_v15 WHERE draft_id=?").bind(draft.id).first();
+  let invoice=await db.prepare("SELECT * FROM direct_invoices_v16 WHERE draft_id=?").bind(draft.id).first();
   if(action==="create"){
    if(form.get("confirm")!=="yes")return reply({error:"explicit-confirmation-required"},400);
    const challenge=await verifyTurnstile(request,env,form.get("cf-turnstile-response")||"","commercial_invoice");
@@ -1865,8 +1865,8 @@ async function handleHumanityDirectCheckout(request,env,action){
    const txid=String(form.get("txid")||"").trim().toLowerCase();
    if(!hex64(txid))return reply({error:"invalid-txid"},400);
    // Per-invoice request throttle; receipt is always fetched from the trusted node.
-   await db.prepare("CREATE TABLE IF NOT EXISTS direct_receipt_checks_v15(slot INTEGER PRIMARY KEY,last_check INTEGER NOT NULL)").run();
-   const claim=await db.prepare("INSERT INTO direct_receipt_checks_v15(slot,last_check) VALUES(?,?) ON CONFLICT(slot) DO UPDATE SET last_check=excluded.last_check WHERE direct_receipt_checks_v15.last_check<=?").bind(invoice.slot,now,now-15000).run();
+   await db.prepare("CREATE TABLE IF NOT EXISTS direct_receipt_checks_v16(slot INTEGER PRIMARY KEY,last_check INTEGER NOT NULL)").run();
+   const claim=await db.prepare("INSERT INTO direct_receipt_checks_v16(slot,last_check) VALUES(?,?) ON CONFLICT(slot) DO UPDATE SET last_check=excluded.last_check WHERE direct_receipt_checks_v16.last_check<=?").bind(invoice.slot,now,now-15000).run();
    if(Number(claim.meta?.changes)!==1)return reply({error:"rate-limit"},429);
    const result=await settleDirectReceipt(db,invoice.slot,await fetchSolidReceipt(txid,env),txid,now);
    return reply(result);
@@ -1890,10 +1890,10 @@ async function handleHumanitySharedCheckout(request,env,action){
  const db=env.DB,now=Date.now(),terms=String(env.HUMANITY_TERMS_VERSION||"");
  try{
   const sessionHash=await hashCode(cookie[1]);
-  const draft=await db.prepare("SELECT d.id FROM direct_verified_drafts_v15 d JOIN direct_reg_sessions_v15 s ON s.session_hash=d.session_hash WHERE d.session_hash=? AND s.state='verified' AND s.expires_at>=? AND d.terms_version=?").bind(sessionHash,Math.floor(now/1000),terms).first();
+  const draft=await db.prepare("SELECT d.id FROM direct_verified_drafts_v16 d JOIN direct_reg_sessions_v16 s ON s.session_hash=d.session_hash WHERE d.session_hash=? AND s.state='verified' AND s.expires_at>=? AND d.terms_version=?").bind(sessionHash,Math.floor(now/1000),terms).first();
   if(!draft)return reply({error:"verification-required"},403);
   await initShared(db);
-  let invoice=await db.prepare("SELECT * FROM shared_invoices_v15 WHERE id=?").bind(draft.id).first();
+  let invoice=await db.prepare("SELECT * FROM shared_invoices_v16 WHERE id=?").bind(draft.id).first();
   if(action==="create"){
    if(form.get("confirm")!=="yes")return reply({error:"explicit-confirmation-required"},400);
    const challenge=await verifyTurnstile(request,env,form.get("cf-turnstile-response")||"","commercial_invoice");
@@ -1918,8 +1918,8 @@ async function handleHumanitySharedCheckout(request,env,action){
   if(action==="confirm"||action==="exchange"){
    const txid=String(form.get("txid")||"").trim().toLowerCase();
    if(!hex64(txid))return reply({error:"invalid-txid"},400);
-   await db.prepare("CREATE TABLE IF NOT EXISTS shared_receipt_checks_v15(invoice_id TEXT PRIMARY KEY,last_check INTEGER NOT NULL)").run();
-   const claim=await db.prepare("INSERT INTO shared_receipt_checks_v15(invoice_id,last_check) VALUES(?,?) ON CONFLICT(invoice_id) DO UPDATE SET last_check=excluded.last_check WHERE shared_receipt_checks_v15.last_check<=?").bind(draft.id,now,now-15000).run();
+   await db.prepare("CREATE TABLE IF NOT EXISTS shared_receipt_checks_v16(invoice_id TEXT PRIMARY KEY,last_check INTEGER NOT NULL)").run();
+   const claim=await db.prepare("INSERT INTO shared_receipt_checks_v16(invoice_id,last_check) VALUES(?,?) ON CONFLICT(invoice_id) DO UPDATE SET last_check=excluded.last_check WHERE shared_receipt_checks_v16.last_check<=?").bind(draft.id,now,now-15000).run();
    if(Number(claim.meta?.changes)!==1)return reply({error:"rate-limit"},429);
    const receipt=await fetchSolidReceipt(txid,env),events=extractSharedEvents(receipt,txid);
    if(events.length>100)return reply({error:"manual-review-required"},409);
@@ -1929,9 +1929,9 @@ async function handleHumanitySharedCheckout(request,env,action){
     const review=await submitExchangeClaim(db,{invoiceId:draft.id,txid,provider:String(form.get("provider")||""),withdrawalRef:String(form.get("withdrawal_ref")||""),now});
     return reply(review);
    }
-   invoice=await db.prepare("SELECT * FROM shared_invoices_v15 WHERE id=?").bind(draft.id).first();
+   invoice=await db.prepare("SELECT * FROM shared_invoices_v16 WHERE id=?").bind(draft.id).first();
   }else if(!["create","status"].includes(action))return reply({error:"invalid-action"},400);
-  const proof=await db.prepare("SELECT 1 AS ok FROM shared_wallet_proofs_v15 WHERE invoice_id=?").bind(draft.id).first();
+  const proof=await db.prepare("SELECT 1 AS ok FROM shared_wallet_proofs_v16 WHERE invoice_id=?").bind(draft.id).first();
   return reply({status:invoice.state,amount_usdt:sharedFormatAmount(invoice.amount),network:"TRC20",expires_utc:new Date(invoice.expires_at).toISOString(),wallet_verified:!!proof,exchange_review_required:!proof,payment_instructions_enabled:false});
  }catch{return reply({error:"checkout-unavailable"},503)}
 }
@@ -1949,7 +1949,7 @@ function humanityRegistrationUI(env,lang,step="start",message="",status=200,draf
  }else if(step==="verify"){
   body='<h1>'+t("Verify your email","تحقق من بريدك")+'</h1><p>'+t("Enter the eight-digit code sent to your email. It expires after 15 minutes. Do not share it with anyone.","أدخل الرمز المكون من ثمانية أرقام المرسل إلى بريدك. تنتهي صلاحيته بعد 15 دقيقة. لا تشاركه مع أحد.")+'</p>'+error+'<form method="post" action="/register/verify?lang='+lang+'">'+hidden+'<label>'+t("Verification code","رمز التحقق")+'<input type="text" name="code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="one-time-code" dir="ltr" required></label>'+checkoutChallenge("commercial_verify")+'<button>'+t("Confirm email","تأكيد البريد")+'</button></form>';
  }else{
-  body='<h1>'+t("Create your personal page","أنشئ صفحتك الشخصية")+'</h1><p>'+t("Planned base price: 10–39 USDT over 30 days, increasing daily in UTC. Payment is not available until approved.","السعر الأساسي المخطط: 10–39 USDT خلال 30 يوماً بزيادة يومية بتوقيت UTC. الدفع غير متاح حتى الاعتماد.")+'</p>'+error+'<form method="post" action="/register/start?lang='+lang+'">'+hidden+'<input type="hidden" name="terms_version" value="'+esc(terms)+'"><label>'+t("Display name","اسم العرض")+'<input name="name" maxlength="100" required></label><label>'+t("Country","الدولة")+'<input name="country" maxlength="80" required></label><label>'+t("Message to humanity (up to 500 characters)","رسالتك إلى البشرية (حتى 500 حرف)")+'<textarea name="message" maxlength="500" rows="5" required></textarea></label><label>'+t("Email (not for publication)","البريد الإلكتروني (ليس للنشر)")+'<input name="email" type="email" maxlength="254" autocomplete="email" dir="ltr" required></label><details><summary>'+t("Purchase, publication and privacy terms","شروط الشراء والنشر والخصوصية")+' · '+esc(terms)+'</summary><article>'+esc(textTerms)+'</article></details><label class="check"><input name="publication" value="yes" type="checkbox" required>'+t("I have the right to submit this content and agree to publication under the stated terms.","أملك حق تقديم هذا المحتوى وأوافق على نشره وفق الشروط المبينة.")+'</label><label class="check"><input name="terms" value="yes" type="checkbox" required>'+t("I have read and accept the stated terms and privacy policy.","قرأت الشروط وسياسة الخصوصية المبينة وأوافق عليها.")+'</label>'+checkoutChallenge("commercial_start")+'<button>'+t("Send verification code","إرسال رمز التحقق")+'</button></form>';
+  body='<h1>'+t("Create your personal page","أنشئ صفحتك الشخصية")+'</h1><p>'+t("Planned base price: 10–43 USDT over 34 days, increasing daily in UTC. Payment is not available until approved.","السعر الأساسي المخطط: 10–43 USDT خلال 34 يوماً بزيادة يومية بتوقيت UTC. الدفع غير متاح حتى الاعتماد.")+'</p>'+error+'<form method="post" action="/register/start?lang='+lang+'">'+hidden+'<input type="hidden" name="terms_version" value="'+esc(terms)+'"><label>'+t("Display name","اسم العرض")+'<input name="name" maxlength="100" required></label><label>'+t("Country","الدولة")+'<input name="country" maxlength="80" required></label><label>'+t("Message to humanity (up to 500 characters)","رسالتك إلى البشرية (حتى 500 حرف)")+'<textarea name="message" maxlength="500" rows="5" required></textarea></label><label>'+t("Email (not for publication)","البريد الإلكتروني (ليس للنشر)")+'<input name="email" type="email" maxlength="254" autocomplete="email" dir="ltr" required></label><details><summary>'+t("Purchase, publication and privacy terms","شروط الشراء والنشر والخصوصية")+' · '+esc(terms)+'</summary><article>'+esc(textTerms)+'</article></details><label class="check"><input name="publication" value="yes" type="checkbox" required>'+t("I have the right to submit this content and agree to publication under the stated terms.","أملك حق تقديم هذا المحتوى وأوافق على نشره وفق الشروط المبينة.")+'</label><label class="check"><input name="terms" value="yes" type="checkbox" required>'+t("I have read and accept the stated terms and privacy policy.","قرأت الشروط وسياسة الخصوصية المبينة وأوافق عليها.")+'</label>'+checkoutChallenge("commercial_start")+'<button>'+t("Send verification code","إرسال رمز التحقق")+'</button></form>';
  }
  const html='<!doctype html><html lang="'+lang+'" dir="'+(ar?"rtl":"ltr")+'"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>'+t("Registration","التسجيل")+' | The Book of Humanity</title><style>*{box-sizing:border-box}body{margin:0;background:#10151e;color:#f8f1e0;font:16px/1.7 system-ui,sans-serif}main{max-width:680px;margin:auto;padding:22px}h1,a{color:#e5ca91}label{display:block;margin:14px 0}input:not([type=checkbox]),textarea{display:block;width:100%;background:#1c2533;color:white;border:1px solid #667487;border-radius:8px;padding:12px;font:inherit}button{background:#e5ca91;color:#10151e;width:100%;border:0;border-radius:8px;padding:14px;margin-top:14px;font:700 16px system-ui;cursor:pointer}.check{display:flex;align-items:flex-start;gap:10px}.check input{flex:none;margin-top:8px}details,.notice{border:1px solid #a88b56;border-radius:8px;padding:12px}article{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}b{overflow-wrap:anywhere}.cf-turnstile{margin-top:15px}</style></head><body><main><small dir="ltr">THE BOOK OF HUMANITY · FOUNDING EDITION</small><nav><a href="/">'+t("Home","الرئيسية")+'</a> · <a href="/register?lang='+lang+'">'+t("Start again","بدء التسجيل من جديد")+'</a></nav>'+body+'</main></body></html>';
  const headers=new Headers({"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY","Referrer-Policy":"same-origin","X-Robots-Tag":"noindex, nofollow","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; script-src https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"});
@@ -2216,40 +2216,40 @@ async function humanityDirectFulfillNext(env){
  const db=env.DB,now=Date.now();
  await initDirectLedger(db);
  await db.batch([
-  db.prepare("CREATE TABLE IF NOT EXISTS direct_document_archive_v15(slot INTEGER PRIMARY KEY REFERENCES direct_invoices_v15(slot),pdf_base64 TEXT NOT NULL,created_at INTEGER NOT NULL)"),
-  db.prepare("CREATE TABLE IF NOT EXISTS direct_mail_receipts_v15(slot INTEGER PRIMARY KEY REFERENCES direct_invoices_v15(slot),provider_id TEXT NOT NULL,observed_at INTEGER NOT NULL)"),
-  db.prepare("UPDATE direct_delivery_v15 SET state='pending',updated_at=? WHERE state='rendering' AND updated_at<? AND EXISTS(SELECT 1 FROM direct_invoices_v15 i WHERE i.slot=direct_delivery_v15.slot AND i.state='paid')").bind(now,now-600000),
-  db.prepare("UPDATE direct_delivery_v15 SET state='unknown',updated_at=? WHERE state='sending' AND updated_at<?").bind(now,now-600000),
-  db.prepare("UPDATE direct_delivery_v15 SET state='hold',updated_at=? WHERE state IN ('pending','rendering') AND EXISTS(SELECT 1 FROM direct_invoices_v15 i WHERE i.slot=direct_delivery_v15.slot AND i.state<>'paid')").bind(now)
+  db.prepare("CREATE TABLE IF NOT EXISTS direct_document_archive_v16(slot INTEGER PRIMARY KEY REFERENCES direct_invoices_v16(slot),pdf_base64 TEXT NOT NULL,created_at INTEGER NOT NULL)"),
+  db.prepare("CREATE TABLE IF NOT EXISTS direct_mail_receipts_v16(slot INTEGER PRIMARY KEY REFERENCES direct_invoices_v16(slot),provider_id TEXT NOT NULL,observed_at INTEGER NOT NULL)"),
+  db.prepare("UPDATE direct_delivery_v16 SET state='pending',updated_at=? WHERE state='rendering' AND updated_at<? AND EXISTS(SELECT 1 FROM direct_invoices_v16 i WHERE i.slot=direct_delivery_v16.slot AND i.state='paid')").bind(now,now-600000),
+  db.prepare("UPDATE direct_delivery_v16 SET state='unknown',updated_at=? WHERE state='sending' AND updated_at<?").bind(now,now-600000),
+  db.prepare("UPDATE direct_delivery_v16 SET state='hold',updated_at=? WHERE state IN ('pending','rendering') AND EXISTS(SELECT 1 FROM direct_invoices_v16 i WHERE i.slot=direct_delivery_v16.slot AND i.state<>'paid')").bind(now)
  ]);
- const row=await db.prepare("SELECT f.slot,d.id,d.name,d.country,d.message,d.email,d.lang FROM direct_delivery_v15 f JOIN direct_invoices_v15 i ON i.slot=f.slot JOIN direct_verified_drafts_v15 d ON d.id=i.draft_id WHERE f.state='pending' AND i.state='paid' ORDER BY f.created_at LIMIT 1").first();
+ const row=await db.prepare("SELECT f.slot,d.id,d.name,d.country,d.message,d.email,d.lang FROM direct_delivery_v16 f JOIN direct_invoices_v16 i ON i.slot=f.slot JOIN direct_verified_drafts_v16 d ON d.id=i.draft_id WHERE f.state='pending' AND i.state='paid' ORDER BY f.created_at LIMIT 1").first();
  if(!row)return "empty";
- const claim=await db.prepare("UPDATE direct_delivery_v15 SET state='rendering',updated_at=? WHERE slot=? AND state='pending' AND EXISTS(SELECT 1 FROM direct_invoices_v15 i WHERE i.slot=direct_delivery_v15.slot AND i.state='paid')").bind(now,row.slot).run();
+ const claim=await db.prepare("UPDATE direct_delivery_v16 SET state='rendering',updated_at=? WHERE slot=? AND state='pending' AND EXISTS(SELECT 1 FROM direct_invoices_v16 i WHERE i.slot=direct_delivery_v16.slot AND i.state='paid')").bind(now,row.slot).run();
  if(Number(claim.meta?.changes)!==1)return "claimed";
- const reset=async state=>{await db.prepare("UPDATE direct_delivery_v15 SET state=?,updated_at=? WHERE slot=? AND state='rendering' AND updated_at=?").bind(state,Date.now(),row.slot,now).run();return state;};
+ const reset=async state=>{await db.prepare("UPDATE direct_delivery_v16 SET state=?,updated_at=? WHERE slot=? AND state='rendering' AND updated_at=?").bind(state,Date.now(),row.slot,now).run();return state;};
  let stored;
  try{
-  stored=await db.prepare("SELECT pdf_base64 FROM direct_document_archive_v15 WHERE slot=?").bind(row.slot).first();
+  stored=await db.prepare("SELECT pdf_base64 FROM direct_document_archive_v16 WHERE slot=?").bind(row.slot).first();
   if(!stored){
    const pdf=await humanityBrowserPDF(env,"bundle",row.lang,row,true);
    if(pdf.content.length>1000000)return await reset("review");
-   await db.prepare("INSERT OR IGNORE INTO direct_document_archive_v15(slot,pdf_base64,created_at) SELECT f.slot,?,? FROM direct_delivery_v15 f JOIN direct_invoices_v15 i ON i.slot=f.slot WHERE f.slot=? AND f.state='rendering' AND f.updated_at=? AND i.state='paid'").bind(pdf.content,Date.now(),row.slot,now).run();
-   stored=await db.prepare("SELECT pdf_base64 FROM direct_document_archive_v15 WHERE slot=?").bind(row.slot).first();
+   await db.prepare("INSERT OR IGNORE INTO direct_document_archive_v16(slot,pdf_base64,created_at) SELECT f.slot,?,? FROM direct_delivery_v16 f JOIN direct_invoices_v16 i ON i.slot=f.slot WHERE f.slot=? AND f.state='rendering' AND f.updated_at=? AND i.state='paid'").bind(pdf.content,Date.now(),row.slot,now).run();
+   stored=await db.prepare("SELECT pdf_base64 FROM direct_document_archive_v16 WHERE slot=?").bind(row.slot).first();
   }
   if(!stored?.pdf_base64)return await reset("hold");
  }catch{return await reset("review")}
  if(!humanityDirectFulfillmentApproved(env))return await reset("pending");
- const send=await db.prepare("UPDATE direct_delivery_v15 SET state='sending',updated_at=? WHERE slot=? AND state='rendering' AND updated_at=? AND EXISTS(SELECT 1 FROM direct_invoices_v15 i WHERE i.slot=direct_delivery_v15.slot AND i.state='paid')").bind(Date.now(),row.slot,now).run();
+ const send=await db.prepare("UPDATE direct_delivery_v16 SET state='sending',updated_at=? WHERE slot=? AND state='rendering' AND updated_at=? AND EXISTS(SELECT 1 FROM direct_invoices_v16 i WHERE i.slot=direct_delivery_v16.slot AND i.state='paid')").bind(Date.now(),row.slot,now).run();
  if(Number(send.meta?.changes)!==1)return "held-or-claimed";
  let state="unknown";
  try{
   const res=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":"humanity-direct-fulfillment-"+row.id},redirect:"manual",signal:AbortSignal.timeout(20000),body:JSON.stringify({from:sender,to:[row.email],subject:"The Book of Humanity - Your personal documents",text:row.lang==="ar"?"تم تأكيد الدفع. تجد وثائق المشاركة الشخصية في المرفق. إدراج المشاركة في الإصدار المشترك يخضع لشروط النشر. لا تمنح المشاركة أي عوائد مالية.":"Payment verified. Your personal participation documents are attached. Inclusion in the shared edition is subject to publication terms. Participation confers no financial returns.",attachments:[{filename:"Humanity-"+row.id+".pdf",content:stored.pdf_base64}]})});
   let data=null;try{data=await res.json()}catch{}
   if(res.ok&&typeof data?.id==="string"&&/^[a-zA-Z0-9-]{1,100}$/.test(data.id)){
-   await db.prepare("INSERT OR IGNORE INTO direct_mail_receipts_v15(slot,provider_id,observed_at) VALUES(?,?,?)").bind(row.slot,data.id,Date.now()).run();state="accepted";
+   await db.prepare("INSERT OR IGNORE INTO direct_mail_receipts_v16(slot,provider_id,observed_at) VALUES(?,?,?)").bind(row.slot,data.id,Date.now()).run();state="accepted";
   }else if(res.status>=400&&res.status<500&&res.status!==408&&res.status!==429)state="review";
  }catch{}
- await db.prepare("UPDATE direct_delivery_v15 SET state=?,updated_at=? WHERE slot=? AND state='sending'").bind(state,Date.now(),row.slot).run();
+ await db.prepare("UPDATE direct_delivery_v16 SET state=?,updated_at=? WHERE slot=? AND state='sending'").bind(state,Date.now(),row.slot).run();
  return state;
 }
 
@@ -2259,40 +2259,40 @@ async function humanitySharedFulfillNext(env){
  const db=env.DB,now=Date.now();
  await initDirectLedger(db);await initShared(db);
  await db.batch([
-  db.prepare("CREATE TABLE IF NOT EXISTS shared_document_archive_v15(invoice_id TEXT PRIMARY KEY REFERENCES shared_invoices_v15(id),pdf_base64 TEXT NOT NULL,created_at INTEGER NOT NULL)"),
-  db.prepare("CREATE TABLE IF NOT EXISTS shared_mail_receipts_v15(invoice_id TEXT PRIMARY KEY REFERENCES shared_invoices_v15(id),provider_id TEXT NOT NULL,observed_at INTEGER NOT NULL)"),
-  db.prepare("UPDATE shared_delivery_v15 SET state='pending',updated_at=? WHERE state='rendering' AND updated_at<? AND EXISTS(SELECT 1 FROM shared_invoices_v15 i WHERE i.id=shared_delivery_v15.invoice_id AND i.state='paid')").bind(now,now-600000),
-  db.prepare("UPDATE shared_delivery_v15 SET state='unknown',updated_at=? WHERE state='sending' AND updated_at<?").bind(now,now-600000),
-  db.prepare("UPDATE shared_delivery_v15 SET state='hold',updated_at=? WHERE state IN ('pending','rendering') AND EXISTS(SELECT 1 FROM shared_invoices_v15 i WHERE i.id=shared_delivery_v15.invoice_id AND i.state<>'paid')").bind(now)
+  db.prepare("CREATE TABLE IF NOT EXISTS shared_document_archive_v16(invoice_id TEXT PRIMARY KEY REFERENCES shared_invoices_v16(id),pdf_base64 TEXT NOT NULL,created_at INTEGER NOT NULL)"),
+  db.prepare("CREATE TABLE IF NOT EXISTS shared_mail_receipts_v16(invoice_id TEXT PRIMARY KEY REFERENCES shared_invoices_v16(id),provider_id TEXT NOT NULL,observed_at INTEGER NOT NULL)"),
+  db.prepare("UPDATE shared_delivery_v16 SET state='pending',updated_at=? WHERE state='rendering' AND updated_at<? AND EXISTS(SELECT 1 FROM shared_invoices_v16 i WHERE i.id=shared_delivery_v16.invoice_id AND i.state='paid')").bind(now,now-600000),
+  db.prepare("UPDATE shared_delivery_v16 SET state='unknown',updated_at=? WHERE state='sending' AND updated_at<?").bind(now,now-600000),
+  db.prepare("UPDATE shared_delivery_v16 SET state='hold',updated_at=? WHERE state IN ('pending','rendering') AND EXISTS(SELECT 1 FROM shared_invoices_v16 i WHERE i.id=shared_delivery_v16.invoice_id AND i.state<>'paid')").bind(now)
  ]);
- const row=await db.prepare("SELECT f.invoice_id,d.id,d.name,d.country,d.message,d.email,d.lang FROM shared_delivery_v15 f JOIN shared_invoices_v15 i ON i.id=f.invoice_id JOIN direct_verified_drafts_v15 d ON d.id=i.id WHERE f.state='pending' AND i.state='paid' ORDER BY f.created_at LIMIT 1").first();
+ const row=await db.prepare("SELECT f.invoice_id,d.id,d.name,d.country,d.message,d.email,d.lang FROM shared_delivery_v16 f JOIN shared_invoices_v16 i ON i.id=f.invoice_id JOIN direct_verified_drafts_v16 d ON d.id=i.id WHERE f.state='pending' AND i.state='paid' ORDER BY f.created_at LIMIT 1").first();
  if(!row)return "empty";
- const claim=await db.prepare("UPDATE shared_delivery_v15 SET state='rendering',updated_at=? WHERE invoice_id=? AND state='pending' AND EXISTS(SELECT 1 FROM shared_invoices_v15 i WHERE i.id=shared_delivery_v15.invoice_id AND i.state='paid')").bind(now,row.invoice_id).run();
+ const claim=await db.prepare("UPDATE shared_delivery_v16 SET state='rendering',updated_at=? WHERE invoice_id=? AND state='pending' AND EXISTS(SELECT 1 FROM shared_invoices_v16 i WHERE i.id=shared_delivery_v16.invoice_id AND i.state='paid')").bind(now,row.invoice_id).run();
  if(Number(claim.meta?.changes)!==1)return "claimed";
- const reset=async state=>{await db.prepare("UPDATE shared_delivery_v15 SET state=?,updated_at=? WHERE invoice_id=? AND state='rendering' AND updated_at=?").bind(state,Date.now(),row.invoice_id,now).run();return state;};
+ const reset=async state=>{await db.prepare("UPDATE shared_delivery_v16 SET state=?,updated_at=? WHERE invoice_id=? AND state='rendering' AND updated_at=?").bind(state,Date.now(),row.invoice_id,now).run();return state;};
  let stored;
  try{
-  stored=await db.prepare("SELECT pdf_base64 FROM shared_document_archive_v15 WHERE invoice_id=?").bind(row.invoice_id).first();
+  stored=await db.prepare("SELECT pdf_base64 FROM shared_document_archive_v16 WHERE invoice_id=?").bind(row.invoice_id).first();
   if(!stored){
    const pdf=await humanityBrowserPDF(env,"bundle",row.lang,row,true);
    if(pdf.content.length>1000000)return await reset("review");
-   await db.prepare("INSERT OR IGNORE INTO shared_document_archive_v15(invoice_id,pdf_base64,created_at) SELECT f.invoice_id,?,? FROM shared_delivery_v15 f JOIN shared_invoices_v15 i ON i.id=f.invoice_id WHERE f.invoice_id=? AND f.state='rendering' AND f.updated_at=? AND i.state='paid'").bind(pdf.content,Date.now(),row.invoice_id,now).run();
-   stored=await db.prepare("SELECT pdf_base64 FROM shared_document_archive_v15 WHERE invoice_id=?").bind(row.invoice_id).first();
+   await db.prepare("INSERT OR IGNORE INTO shared_document_archive_v16(invoice_id,pdf_base64,created_at) SELECT f.invoice_id,?,? FROM shared_delivery_v16 f JOIN shared_invoices_v16 i ON i.id=f.invoice_id WHERE f.invoice_id=? AND f.state='rendering' AND f.updated_at=? AND i.state='paid'").bind(pdf.content,Date.now(),row.invoice_id,now).run();
+   stored=await db.prepare("SELECT pdf_base64 FROM shared_document_archive_v16 WHERE invoice_id=?").bind(row.invoice_id).first();
   }
   if(!stored?.pdf_base64)return await reset("hold");
  }catch{return await reset("review")}
  if(!humanitySharedFulfillmentApproved(env))return await reset("pending");
- const send=await db.prepare("UPDATE shared_delivery_v15 SET state='sending',updated_at=? WHERE invoice_id=? AND state='rendering' AND updated_at=? AND EXISTS(SELECT 1 FROM shared_invoices_v15 i WHERE i.id=shared_delivery_v15.invoice_id AND i.state='paid')").bind(Date.now(),row.invoice_id,now).run();
+ const send=await db.prepare("UPDATE shared_delivery_v16 SET state='sending',updated_at=? WHERE invoice_id=? AND state='rendering' AND updated_at=? AND EXISTS(SELECT 1 FROM shared_invoices_v16 i WHERE i.id=shared_delivery_v16.invoice_id AND i.state='paid')").bind(Date.now(),row.invoice_id,now).run();
  if(Number(send.meta?.changes)!==1)return "held-or-claimed";
  let state="unknown";
  try{
   const res=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":"humanity-shared-fulfillment-"+row.id},redirect:"manual",signal:AbortSignal.timeout(20000),body:JSON.stringify({from:sender,to:[row.email],subject:"The Book of Humanity - Your personal documents",text:row.lang==="ar"?"تم تأكيد الدفع. تجد وثائق المشاركة الشخصية في المرفق. إدراج المشاركة في الإصدار المشترك يخضع لشروط النشر. لا تمنح المشاركة أي عوائد مالية.":"Payment verified. Your personal participation documents are attached. Inclusion in the shared edition is subject to publication terms. Participation confers no financial returns.",attachments:[{filename:"Humanity-"+row.id+".pdf",content:stored.pdf_base64}]})});
   let data=null;try{data=await res.json()}catch{}
   if(res.ok&&typeof data?.id==="string"&&/^[a-zA-Z0-9-]{1,100}$/.test(data.id)){
-   await db.prepare("INSERT OR IGNORE INTO shared_mail_receipts_v15(invoice_id,provider_id,observed_at) VALUES(?,?,?)").bind(row.invoice_id,data.id,Date.now()).run();state="accepted";
+   await db.prepare("INSERT OR IGNORE INTO shared_mail_receipts_v16(invoice_id,provider_id,observed_at) VALUES(?,?,?)").bind(row.invoice_id,data.id,Date.now()).run();state="accepted";
   }else if(res.status>=400&&res.status<500&&res.status!==408&&res.status!==429)state="review";
  }catch{}
- await db.prepare("UPDATE shared_delivery_v15 SET state=?,updated_at=? WHERE invoice_id=? AND state='sending'").bind(state,Date.now(),row.invoice_id).run();
+ await db.prepare("UPDATE shared_delivery_v16 SET state=?,updated_at=? WHERE invoice_id=? AND state='sending'").bind(state,Date.now(),row.invoice_id).run();
  return state;
 }
 
@@ -2431,7 +2431,7 @@ async function humanityReceiptIntake(request,env){
  if(!cookie||!ct.startsWith("multipart/form-data;")||Number(request.headers.get("Content-Length")||0)>450000)return page("Invalid receipt",400);
  try{
   const db=env.DB,now=Date.now(),sessionHash=await hashCode(cookie[1]);
-  const draft=await db.prepare("SELECT i.id FROM shared_invoices_v15 i JOIN direct_verified_drafts_v15 d ON d.id=i.id JOIN direct_reg_sessions_v15 s ON s.session_hash=d.session_hash WHERE d.session_hash=? AND s.state='verified' AND s.expires_at>=? AND d.terms_version=?").bind(sessionHash,Math.floor(now/1000),String(env.HUMANITY_TERMS_VERSION||"")).first();
+  const draft=await db.prepare("SELECT i.id FROM shared_invoices_v16 i JOIN direct_verified_drafts_v16 d ON d.id=i.id JOIN direct_reg_sessions_v16 s ON s.session_hash=d.session_hash WHERE d.session_hash=? AND s.state='verified' AND s.expires_at>=? AND d.terms_version=?").bind(sessionHash,Math.floor(now/1000),String(env.HUMANITY_TERMS_VERSION||"")).first();
   if(!draft)return page(ar?"تحقق من بريدك أولاً":"Email verification required",403);
   const reader=request.body?.getReader();if(!reader)return page("Invalid upload",400);
   let count=0,parts=[];while(true){const {done,value}=await reader.read();if(done)break;count+=value.byteLength;if(count>450000){await reader.cancel();return page("Upload too large",413)}parts.push(value)}
@@ -2472,7 +2472,7 @@ async function humanityReceiptReviewAdmin(request,env){
   await initDirectLedger(env.DB);await initShared(env.DB);await initReceiptIntake(env.DB);
   const n=String(form.get("serial")||"");if(n){
    if(!/^\d{1,12}$/.test(n))return pilotPage("Invalid serial",400);
-   const row=await env.DB.prepare("SELECT mime,image_base64 FROM receipt_intake_v15 WHERE serial=?").bind(Number(n)).first();if(!row)return pilotPage("Not found",404);
+   const row=await env.DB.prepare("SELECT mime,image_base64 FROM receipt_intake_v16 WHERE serial=?").bind(Number(n)).first();if(!row)return pilotPage("Not found",404);
    const bytes=Uint8Array.from(atob(row.image_base64),x=>x.charCodeAt(0));if(receiptType(bytes)!==row.mime)throw Error("invalid image");
    return new Response(bytes,{headers:{"Content-Type":"application/octet-stream","Content-Disposition":'attachment; filename="receipt-'+n+(row.mime==="image/png"?".png":".jpg")+'"',"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; sandbox"}});
   }
@@ -2505,7 +2505,7 @@ async function humanityEditorialAdmin(request,env){
    if(!uuidFormat.test(invoiceId)||!["approved","rejected","needs-correction"].includes(state)||!["reviewed","rights","private-data","unsafe-content","other"].includes(reasonCode)||form.get("confirm")!=="yes"||(state==="approved")!==(reasonCode==="reviewed"))return pilotPage("قرار غير صالح",400);
    result=await decideEditorial(db,{invoiceId,state,reasonCode})?"تم تسجيل القرار.":"لم يتغير القرار؛ تحقق من حالة الدفع.";
   }else if(action!=="queue")return pilotPage("طلب غير صالح",400);
-  const q=await db.prepare("SELECT d.id,d.name,d.country,d.message,d.lang,COALESCE(m.state,'pending') AS review_state FROM direct_verified_drafts_v15 d JOIN shared_invoices_v15 i ON i.id=d.id LEFT JOIN editorial_decisions_v15 m ON m.invoice_id=i.id WHERE i.state='paid' AND d.id>? ORDER BY d.id LIMIT 20").bind(after).all();
+  const q=await db.prepare("SELECT d.id,d.name,d.country,d.message,d.lang,COALESCE(m.state,'pending') AS review_state FROM direct_verified_drafts_v16 d JOIN shared_invoices_v16 i ON i.id=d.id LEFT JOIN editorial_decisions_v16 m ON m.invoice_id=i.id WHERE i.state='paid' AND d.id>? ORDER BY d.id LIMIT 20").bind(after).all();
   const rows=q.results||[];
   const body=rows.map(r=>'<article><p><b>'+esc(r.name)+'</b> — '+esc(r.country)+'</p><p>'+esc(r.message)+'</p><p>حالة المراجعة: '+esc(r.review_state)+'</p><p>مرجع داخلي: <span dir="ltr">'+esc(r.id)+'</span></p></article>').join("");
   const review='<form method="post" action="/editorial-admin">'+ownerField+'<input type="hidden" name="action" value="decide"><label>المرجع الداخلي للمشاركة<input name="invoice" maxlength="36" dir="ltr" required></label><label>القرار<select name="state"><option value="needs-correction">بحاجة إلى تصحيح</option><option value="approved">معتمد تحريرياً</option><option value="rejected">مرفوض تحريرياً</option></select></label><label>السبب<select name="reason"><option value="other">آخر</option><option value="reviewed">تمت المراجعة</option><option value="rights">حقوق النشر</option><option value="private-data">بيانات خاصة</option><option value="unsafe-content">محتوى غير ملائم</option></select></label><label><input name="confirm" value="yes" type="checkbox" required> راجعت المشاركة وأؤكد القرار التحريري فقط.</label><button>حفظ القرار</button></form>';
@@ -2534,7 +2534,7 @@ async function humanityEditionAdmin(request,env){
   if(["create","seal","revoke"].includes(action)){
    if(form.get("confirm")!=="yes")return pilotPage("تأكيد مطلوب",400);
    if(action==="create"){
-    const start=Date.parse(env.HUMANITY_CAMPAIGN_START_UTC||""),campaignEnd=start+30*86400000;
+    const start=Date.parse(env.HUMANITY_CAMPAIGN_START_UTC||""),campaignEnd=start+34*86400000;
     if(!Number.isSafeInteger(start)||campaignEnd>Date.now())return pilotPage("الحملة غير محددة أو لم تنته بعد.",409);
     const fresh=crypto.randomUUID();
     result=await createEditionCandidate(db,{id:fresh,campaignEnd})?"تم إنشاء نسخة مرشحة: "+fresh:"تعذر إنشاء النسخة: تحقق من اكتمال المراجعة والحد التشغيلي.";
@@ -2545,7 +2545,7 @@ async function humanityEditionAdmin(request,env){
     }else result=await revokeEdition(db,id)?"تم إلغاء إتاحة النسخة الخاصة.":"لم تتغير الحالة.";
    }
   }else if(action!=="list")return pilotPage("طلب غير صالح",400);
-  const q=await db.prepare("SELECT id,entry_count,state,sha256 FROM edition_manifest_v15 ORDER BY created_at DESC LIMIT 20").all();
+  const q=await db.prepare("SELECT id,entry_count,state,sha256 FROM edition_manifest_v16 ORDER BY created_at DESC LIMIT 20").all();
   return pilotPage('<h2>حالة النسخ الخاصة</h2><p>'+esc(result)+'</p>'+(q.results||[]).map(r=>'<article><p dir="ltr">'+esc(r.id)+'</p><p>'+esc(r.state)+' | '+r.entry_count+'</p><p dir="ltr">'+esc(r.sha256||"")+'</p></article>').join("")+formHTML+'<p>الختم بصمة للمحتوى لا يمثل ملف الكتاب النهائي أو إثبات ملكية أو إعلان مزاد. الإتاحة للمشترين لم تُفعّل.</p>');
  }catch{return pilotPage("تعذر إدارة النسخة.",503)}
 }
@@ -2668,7 +2668,7 @@ async function handleHumanityLaunchAdmin(request,env){
  checks.push(["جداول النسخة المشتركة وإذن القراءة — إنشاء فقط",editionSchema]);
  checks.push(["جداول رفع الإيصالات الخاصة — إنشاء فقط",receiptSchema],["جداول استرجاع الوثائق — إنشاء فقط",recoverySchema]);
  tron=!!env.TRON_GRID_API_KEY;
- checks.push(["إنشاء جداول التسجيل والفواتير والتسليم الجديدة",schema],["جداول الفواتير المشتركة والمراجعة والتسليم — تسعير 10–39",shared],["جداول تحرير الكتاب والتصدير",editorial],["جدول مؤشرات التسوية الدورية",scan],["مطابقة عنوان الاستقبال العام — لا يثبت السيطرة على الأموال",wallet],["مفتاح مزود قراءة شبكة TRON — وجوده فقط",tron]);
+ checks.push(["إنشاء جداول التسجيل والفواتير والتسليم الجديدة",schema],["جداول الفواتير المشتركة والمراجعة والتسليم — تسعير 10–43",shared],["جداول تحرير الكتاب والتصدير",editorial],["جدول مؤشرات التسوية الدورية",scan],["مطابقة عنوان الاستقبال العام — لا يثبت السيطرة على الأموال",wallet],["مفتاح مزود قراءة شبكة TRON — وجوده فقط",tron]);
  return pilotPage('<h2>جاهزية الإطلاق — فحص الإعدادات</h2><ul>'+checks.map(([label,ok])=>'<li>'+(ok?'✓ ':'✗ ')+esc(label)+'</li>').join("")+'</ul><p>هذا فحص إعدادات، وليس اختبار دفع حقيقي أو تحققاً قانونياً. لا تغيّر مفاتيح التفعيل قبل اعتماد الشروط واختبار دورة الدفع والسحب والتسليم.</p>'+formHTML);
 }
 
