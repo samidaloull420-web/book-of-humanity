@@ -1,3 +1,4 @@
+import {initEdition,createEditionCandidate,editionPage,sealEdition,revokeEdition} from "./shared-edition.mjs";
 import {MAX_RECEIPT_BYTES,receiptType,initReceiptIntake,submitReceipt,receiptQueue,claimReceiptAlert,finishReceiptAlert} from "./receipt-intake.mjs";
 import {initRecovery,reserveRecovery,markRecoverySent,consumeRecovery} from "./document-recovery.mjs";
 import {initExchangeReview,exchangeReviewQueue,approveExchangeReview} from "./exchange-review.mjs";
@@ -2481,6 +2482,43 @@ async function humanityEditorialAdmin(request,env){
  }catch{return pilotPage("تعذر إكمال المراجعة.",503)}
 }
 
+// Owner-only snapshot rehearsal. Candidate creation requires an ended configured campaign.
+async function humanityEditionAdmin(request,env){
+ const url=new URL(request.url);
+ if(url.hostname!==officialHost)return new Response("Official domain required",{status:403});
+ const formHTML='<form method="post" action="/edition-admin">'+ownerField+'<label>معرّف النسخة (للتصدير أو الإلغاء أو الختم)<input name="edition" maxlength="36" dir="ltr"></label><label>مؤشر الصفحة<input name="after" type="number" min="0" value="0"></label><button name="action" value="list">عرض حالة النسخ</button><p></p><button name="action" value="page">تصدير صفحة خاصة</button><p></p><label><input name="confirm" value="yes" type="checkbox"> أؤكد إجراء إدارة النسخة فقط، وليس نشرها.</label><button name="action" value="create">إنشاء نسخة مرشحة بعد انتهاء الحملة</button><p></p><button name="action" value="seal">ختم النسخة المرشحة</button><p></p><button name="action" value="revoke">إلغاء النسخة</button></form>';
+ if(request.method==="GET")return pilotPage('<h2>إدارة الإصدار المشترك — خاص بالمالك</h2><p>نسخة مرشحة خاصة بحد 1000 مشاركة. لا تنشر الكتاب ولا تفتح البيع أو المزاد.</p>'+formHTML);
+ if(request.method!=="POST"||request.headers.get("Origin")!==url.origin||request.headers.get("Sec-Fetch-Site")==="cross-site")return pilotPage("طلب غير صالح",403);
+ const form=await smallForm(request),token=form?.get("token")||"";
+ if(!env.MAIL_TEST_TOKEN||env.MAIL_TEST_TOKEN.length<24||token.length>200||!await tokenMatches(token,env.MAIL_TEST_TOKEN))return pilotPage("رمز غير صحيح",403);
+ try{
+  const db=env.DB;await initDirectLedger(db);await initShared(db);await initEditorial(db);await initEdition(db);
+  const action=String(form.get("action")||"list"),id=String(form.get("edition")||"");
+  let result="";
+  if(action==="page"){
+   if(!uuidFormat.test(id))return pilotPage("معرّف غير صالح",400);
+   const p=await editionPage(db,{id,after:Number(form.get("after")||0)});
+   return new Response(JSON.stringify({kind:"private-edition-page",edition:id,...p}),{headers:{"Content-Type":"application/json; charset=utf-8","Content-Disposition":'attachment; filename="Humanity-edition-page.json"',"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; sandbox"}});
+  }
+  if(["create","seal","revoke"].includes(action)){
+   if(form.get("confirm")!=="yes")return pilotPage("تأكيد مطلوب",400);
+   if(action==="create"){
+    const start=Date.parse(env.HUMANITY_CAMPAIGN_START_UTC||""),campaignEnd=start+30*86400000;
+    if(!Number.isSafeInteger(start)||campaignEnd>Date.now())return pilotPage("الحملة غير محددة أو لم تنته بعد.",409);
+    const fresh=crypto.randomUUID();
+    result=await createEditionCandidate(db,{id:fresh,campaignEnd})?"تم إنشاء نسخة مرشحة: "+fresh:"تعذر إنشاء النسخة: تحقق من اكتمال المراجعة والحد التشغيلي.";
+   }else{
+    if(!uuidFormat.test(id))return pilotPage("معرّف غير صالح",400);
+    if(action==="seal"){
+     const digest=await sealEdition(db,id);result=digest?"ختم المحتوى الخاص: "+digest:"لم تُختم النسخة. تحقق من اكتمال المراجعة وعدم تغير أهلية المشاركات.";
+    }else result=await revokeEdition(db,id)?"تم إلغاء إتاحة النسخة الخاصة.":"لم تتغير الحالة.";
+   }
+  }else if(action!=="list")return pilotPage("طلب غير صالح",400);
+  const q=await db.prepare("SELECT id,entry_count,state,sha256 FROM edition_manifest_v11 ORDER BY created_at DESC LIMIT 20").all();
+  return pilotPage('<h2>حالة النسخ الخاصة</h2><p>'+esc(result)+'</p>'+(q.results||[]).map(r=>'<article><p dir="ltr">'+esc(r.id)+'</p><p>'+esc(r.state)+' | '+r.entry_count+'</p><p dir="ltr">'+esc(r.sha256||"")+'</p></article>').join("")+formHTML+'<p>الختم بصمة للمحتوى لا يمثل ملف الكتاب النهائي أو إثبات ملكية أو إعلان مزاد. الإتاحة للمشترين لم تُفعّل.</p>');
+ }catch{return pilotPage("تعذر إدارة النسخة.",503)}
+}
+
 async function handleHumanityLaunchAdmin(request,env){
  const url=new URL(request.url);
  if(url.hostname!==officialHost)return new Response("Official domain required",{status:403});
@@ -2559,6 +2597,7 @@ export default {
     if (path === npIPNPath) return handleNPIPN(request,env);
     if (path === "/api/campaign") return humanityCampaignInfo(request,env);
     if (path === "/launch-admin") return handleHumanityLaunchAdmin(request,env);
+    if(path==="/edition-admin")return humanityEditionAdmin(request,env);
     if(path==="/editorial-admin")return humanityEditorialAdmin(request,env);
     if(path==="/receipt-intake")return humanityReceiptIntake(request,env);
     if(path==="/receipt-review-admin")return humanityReceiptReviewAdmin(request,env);
