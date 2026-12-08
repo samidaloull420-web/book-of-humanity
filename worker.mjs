@@ -1700,9 +1700,9 @@ function humanityRegistrationApproved(env){
 function humanityLegacyRegistrationConfigured(env){
  return env.HUMANITY_REGISTRATION_OPEN==="approved-registration-only"&&/^[a-zA-Z0-9._-]{1,64}$/.test(String(env.HUMANITY_TERMS_VERSION||""))&&String(env.HUMANITY_REGISTRATION_SECRET||"").length>=32&&[env.HUMANITY_FINAL_TERMS_AR,env.HUMANITY_FINAL_TERMS_EN].every(v=>typeof v==="string"&&v.trim().length>=300&&v.length<=24000);
 }
-function humanityRegistrationJSON(body,status=200,cookie=""){
+function humanityRegistrationJSON(body,status=200,cookie="",ttl=900){
  const headers=new Headers({"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Robots-Tag":"noindex, nofollow"});
- if(cookie)headers.set("Set-Cookie","__Host-humanity_commercial="+cookie+"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=900");
+ if(cookie)headers.set("Set-Cookie","__Host-humanity_commercial="+cookie+"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age="+Math.min(7200,Math.max(0,Math.floor(ttl))));
  return new Response(JSON.stringify(body),{status,headers});
 }
 function humanityCommercialFields(form,terms){
@@ -1815,12 +1815,12 @@ async function handleHumanityDirectRegistration(request,env,action){
   if(!cookie||!/^\d{8}$/.test(code))return reply({error:"invalid-verification"},400);
   const hash=await hashCode(cookie[1]),digest=await registrationDigest(secret,hash,code);
   await db.batch([
-   db.prepare("UPDATE direct_reg_sessions_v2 SET attempts=attempts+1,state=CASE WHEN otp_hash=? THEN 'verified' ELSE state END,verified_at=CASE WHEN otp_hash=? THEN ? ELSE verified_at END WHERE session_hash=? AND state='sent' AND expires_at>=? AND attempts<5 AND terms_version=?").bind(digest,digest,now,hash,now,terms),
+   db.prepare("UPDATE direct_reg_sessions_v2 SET attempts=attempts+1,state=CASE WHEN otp_hash=? THEN 'verified' ELSE state END,verified_at=CASE WHEN otp_hash=? THEN ? ELSE verified_at END,expires_at=CASE WHEN otp_hash=? THEN ? ELSE expires_at END WHERE session_hash=? AND state='sent' AND expires_at>=? AND attempts<5 AND terms_version=?").bind(digest,digest,now,digest,now+7200,hash,now,terms),
    db.prepare("INSERT OR IGNORE INTO direct_verified_drafts_v2(id,session_hash,email,name,country,message,lang,terms_version,consent_at,verified_at) SELECT draft_id,session_hash,email,name,country,message,lang,terms_version,consent_at*1000,verified_at*1000 FROM direct_reg_sessions_v2 WHERE session_hash=? AND state='verified' AND otp_hash=? AND expires_at>=? AND terms_version=?").bind(hash,digest,now,terms)
   ]);
-  const row=await db.prepare("SELECT d.id FROM direct_verified_drafts_v2 d JOIN direct_reg_sessions_v2 s ON s.session_hash=d.session_hash WHERE d.session_hash=? AND s.otp_hash=? AND s.expires_at>=? AND d.terms_version=?").bind(hash,digest,now,terms).first();
+  const row=await db.prepare("SELECT d.id,s.expires_at FROM direct_verified_drafts_v2 d JOIN direct_reg_sessions_v2 s ON s.session_hash=d.session_hash WHERE d.session_hash=? AND s.otp_hash=? AND s.expires_at>=? AND d.terms_version=?").bind(hash,digest,now,terms).first();
   if(!row)return reply({error:"verification-failed"},403);
-  return reply({status:"verified-awaiting-checkout",draft_id:row.id,checkout_enabled:false});
+  return reply({status:"verified-awaiting-checkout",draft_id:row.id,checkout_enabled:false},200,cookie[1],row.expires_at-now);
  }catch{return reply({error:"registration-unavailable"},503)}
 }
 
@@ -1965,7 +1965,7 @@ async function humanityRegistrationWeb(request,env,action=""){
  if(request.method!=="POST")return humanityRegistrationJSON({error:"method-not-allowed"},405);
  const result=await handleHumanityDirectRegistration(request,env,action),data=await result.json();
  if(result.ok&&data.status==="verification-required")return humanityRegistrationUI(env,lang,"verify","",200,"",result.headers.get("Set-Cookie")||"");
- if(result.ok&&data.status==="verified-awaiting-checkout")return humanityRegistrationUI(env,lang,"verified","",200,data.draft_id);
+ if(result.ok&&data.status==="verified-awaiting-checkout")return humanityRegistrationUI(env,lang,"verified","",200,data.draft_id,result.headers.get("Set-Cookie")||"");
  const messages={
  "invalid-fields-or-consent":["Please review the fields and consent boxes.","راجع الحقول وخانات الموافقة."],
  "rate-limit":["Too many requests. Try again later.","طلبات كثيرة. أعد المحاولة لاحقاً."],
@@ -2003,7 +2003,7 @@ async function humanitySharedCheckoutWeb(request,env,action="view"){
  }else if(data?.amount_usdt){
   out+='<article><p>'+t("Invoice amount","مبلغ الفاتورة")+': <b dir="ltr">'+esc(data.amount_usdt)+' USDT</b></p><p>'+t("Status","الحالة")+': '+esc(data.status)+'</p><p>'+t("Expires UTC","تنتهي بتوقيت UTC")+': '+esc(data.expires_utc)+'</p></article>';
   if(data.status==="waiting"&&!data.wallet_verified)out+=form("challenge",field("sender",t("Personal sending wallet address","عنوان محفظة الإرسال الشخصية"),34),t("Request ownership message","طلب رسالة إثبات الملكية"));
-  if(humanityReceiptIntakeApproved(env))out+='<form method="post" enctype="multipart/form-data" action="/receipt-intake?lang='+lang+'">'+field("txid",t("Transaction ID","رقم المعاملة"),64)+'<label>'+t("Receipt image, JPEG or PNG, max 400 KB. Hide unrelated personal details.","صورة إيصال JPEG أو PNG بحد أقصى 400 كيلوبايت. أخفِ البيانات الشخصية غير اللازمة.")+'<input type="file" name="receipt" accept="image/png,image/jpeg" required></label>'+checkoutChallenge("receipt_intake")+'<button>'+t("Submit receipt for review","إرسال الإيصال للمراجعة")+'</button></form>';
+  if(humanityReceiptIntakeApproved(env))out+='<form method="post" enctype="multipart/form-data" action="/receipt-intake?lang='+lang+'">'+field("txid",t("Transaction ID","رقم المعاملة"),64)+'<label>'+t("Exchange name (optional for personal wallets)","اسم منصة التداول (اختياري للمحافظ الشخصية)")+'<input name="provider" maxlength="40"></label><label>'+t("Exchange withdrawal reference","مرجع السحب من المنصة")+'<input name="withdrawal_ref" maxlength="128" dir="ltr"></label><label>'+t("Receipt image, JPEG or PNG, max 400 KB. Hide unrelated personal details.","صورة إيصال JPEG أو PNG بحد أقصى 400 كيلوبايت. أخفِ البيانات الشخصية غير اللازمة.")+'<input type="file" name="receipt" accept="image/png,image/jpeg" required></label>'+checkoutChallenge("receipt_intake")+'<button>'+t("Submit receipt for review","إرسال الإيصال للمراجعة")+'</button></form>';
   out+=form("confirm",field("txid",t("Transaction reference (if already sent in error)","رقم المعاملة إن أرسلت سابقاً بالخطأ"),64),t("Check existing receipt","فحص إيصال موجود"));
   out+=form("exchange",field("txid",t("Transaction ID","رقم المعاملة"),64)+field("provider",t("Exchange name","اسم منصة التداول"),40)+field("withdrawal_ref",t("Withdrawal reference","مرجع السحب"),128),t("Request review, not automatic credit","طلب مراجعة لا اعتماد آلي"));
  }else if(data?.status){out+='<p>'+t("Request recorded. Refresh invoice status.","تم تسجيل الطلب. حدّث حالة الفاتورة.")+'</p>';}
@@ -2404,7 +2404,8 @@ async function humanityReceiptIntake(request,env){
   const bytes=new Uint8Array(count);let pos=0;for(const p of parts){bytes.set(p,pos);pos+=p.length}
   const form=await new Response(bytes,{headers:{"Content-Type":ct}}).formData();
   if(!(await verifyTurnstile(request,env,form.get("cf-turnstile-response")||"","receipt_intake")).ok)return page("Security check failed",403);
-  const txid=String(form.get("txid")||"").trim().toLowerCase(),file=form.get("receipt");
+  const txid=String(form.get("txid")||"").trim().toLowerCase(),file=form.get("receipt"),provider=String(form.get("provider")||"").trim(),withdrawalRef=String(form.get("withdrawal_ref")||"").trim();
+  if((provider||withdrawalRef)&&(!/^[a-z0-9][a-z0-9 ._-]{1,39}$/i.test(provider)||!/^[a-z0-9._:-]{3,128}$/i.test(withdrawalRef)))return page("Provide both exchange name and withdrawal reference, or leave both empty",400);
   if(!hex64(txid)||!file||typeof file.arrayBuffer!=="function"||file.size>MAX_RECEIPT_BYTES)return page("Invalid receipt or transaction ID",400);
   const img=new Uint8Array(await file.arrayBuffer()),mime=receiptType(img);if(!mime||file.type!==mime)return page("Use JPEG or PNG only",400);
   const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",img)),x=>x.toString(16).padStart(2,"0")).join("");
@@ -2412,6 +2413,9 @@ async function humanityReceiptIntake(request,env){
   await initReceiptIntake(db);
   const result=await submitReceipt(db,{invoiceId:draft.id,txid,digest,mime,base64:btoa(binary),now});
   if(!result.serial)return page(ar?"الإيصال يحتاج مراجعة":"Receipt requires review",409);
+  // Register exchange claim and inspect the confirmed chain receipt. Image alone grants nothing.
+  if(provider&&withdrawalRef)await submitExchangeClaim(db,{invoiceId:draft.id,txid,provider,withdrawalRef,now});
+  try{const chain=await fetchSolidReceipt(txid,env),events=extractSharedEvents(chain,txid);if(events.length<=100)for(const event of events)await recordSharedEvent(db,event,now);}catch{}
   return page((ar?"تم استلام الإيصال للمراجعة فقط. رقم المتابعة: H-":"Receipt received for review only. Tracking reference: H-")+String(result.serial).padStart(9,"0"));
  }catch{return page("Receipt service unavailable",503)}
 }

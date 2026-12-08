@@ -10,7 +10,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import {initDirectLedger} from "./direct-commerce.mjs";
-import {initShared,reserveShared,createSharedChallenge,verifySharedChallenge,recordSharedEvent,submitExchangeClaim} from "./shared-wallet.mjs";
+import {initShared,reserveShared,createSharedChallenge,verifySharedChallenge,recordSharedEvent,submitExchangeClaim,extractSharedEvents} from "./shared-wallet.mjs";
 const startUTC="2030-01-01T00:00:00Z",now=Date.parse(startUTC)+1000,termsVersion="fixture";
 const uuid=n=>"00000000-0000-4000-8000-"+String(n).padStart(12,"0");
 function adapter(){const raw=new DatabaseSync(":memory:");raw.exec("PRAGMA foreign_keys=ON");const db={prepare(sql){let args=[];return {bind(...a){args=a;return this},run(){return {meta:{changes:Number(raw.prepare(sql).run(...args).changes)}}},first(){return raw.prepare(sql).get(...args)||null},all(){return {results:raw.prepare(sql).all(...args)}}}},async batch(stmts){raw.exec("BEGIN");try{const r=stmts.map(s=>s.run());raw.exec("COMMIT");return r}catch(e){raw.exec("ROLLBACK");throw e}}};return {raw,db};}
@@ -162,4 +162,31 @@ test("receipt intake is idempotent and never grants payment; duplicate transacti
  assert.equal(raw.prepare("SELECT alert_state FROM receipt_intake_v7 WHERE serial=?").get(second.serial).alert_state,"unknown");
  assert.equal(receiptType(new Uint8Array(16)),null);
  assert.equal(receiptType(Uint8Array.from([255,216,255,...Array(11).fill(1),255,217])),"image/jpeg");raw.close();
+});
+test("end-to-end simulated exchange order: receipt serial, owner alert, confirmed chain event, explicit review and recovery",async()=>{
+ const {raw,db}=adapter();await initDirectLedger(db);await initShared(db);await initReceiptIntake(db);await initExchangeReview(db);await initRecovery(db);
+ const a=await make(db,11),tx="e".repeat(64),payer="b".repeat(40),at=now+2000;
+ const photo={invoiceId:a.id,txid:tx,digest:"f".repeat(64),mime:"image/jpeg",base64:"a".repeat(32),now:now+3000};
+ const submitted=await submitReceipt(db,photo);assert.ok(submitted.serial);assert.equal((await submitReceipt(db,photo)).serial,submitted.serial);
+ await submitExchangeClaim(db,{invoiceId:a.id,txid:tx,provider:"Fixture Exchange",withdrawalRef:"fixture-withdrawal-001",now:now+3001});
+ const alert=await claimReceiptAlert(db,now+3002);assert.equal(alert.serial,submitted.serial);await finishReceiptAlert(db,alert.serial,"accepted",now+3003);
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v3").get().n,0);
+ const simulatedSolidReceipt={id:tx,blockNumber:1,blockTimeStamp:at,receipt:{result:"SUCCESS"},log:[{address:"a614f803b6fd780986a42c78ec9c7f77e6ded13c",topics:["ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef","0".repeat(24)+payer,"0".repeat(24)+RECIPIENT],data:BigInt(a.amount).toString(16).padStart(64,"0")}]};
+ const events=extractSharedEvents(simulatedSolidReceipt,tx);assert.equal(events.length,1);
+ assert.equal(await recordSharedEvent(db,events[0],now+4000),"candidate");
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v3").get().n,0);
+ assert.equal((await exchangeReviewQueue(db))[0].event_id,events[0].event_id);
+ // Simulated operator decision; never evidence of a real withdrawal.
+ const approval={invoiceId:a.id,eventId:events[0].event_id,evidenceDigest:"d".repeat(64),now:now+5000};
+ assert.equal(await approveExchangeReview(db,approval),"approved");assert.equal(await approveExchangeReview(db,approval),"already-approved");
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v3").get().n,1);
+ assert.equal(raw.prepare("SELECT state FROM shared_delivery_v3 WHERE invoice_id=?").get(a.id).state,"pending");
+ // Simulate successful rendering and mail provider response; do not contact external services.
+ await db.prepare("INSERT INTO shared_document_archive_v3(invoice_id,pdf_base64,created_at) VALUES(?,?,?)").bind(a.id,"fixture-pdf",now+6000).run();
+ await db.prepare("UPDATE shared_delivery_v3 SET state='accepted' WHERE invoice_id=?").bind(a.id).run();
+ const recovery={id:"1".repeat(64),invoiceId:a.id,email:"demo@example.invalid",codeHash:"2".repeat(64),ipHash:"3".repeat(64),now:now+7000};
+ assert.ok(await reserveRecovery(db,recovery));await markRecoverySent(db,recovery.id,true);
+ assert.equal((await consumeRecovery(db,{id:recovery.id,codeHash:recovery.codeHash,now:now+8000})).pdf_base64,"fixture-pdf");
+ assert.equal(await consumeRecovery(db,{id:recovery.id,codeHash:recovery.codeHash,now:now+8001}),null);
+ assert.equal(raw.prepare("SELECT COUNT(*) n FROM shared_delivery_v3").get().n,1);raw.close();
 });
