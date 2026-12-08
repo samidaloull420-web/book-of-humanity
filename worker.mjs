@@ -1571,9 +1571,11 @@ async function handleHumanityPDFRenderTest(request,env){
 // A durable claim is made before external side effects. Unknown results are not retried.
 async function humanityEnglishLaunchRehearsal(env){
  if(!env.DB||!env.BROWSER||!env.RESEND_API_KEY||!env.MAIL_TEST_TOKEN||env.MAIL_TEST_TOKEN.length<24||!env.MAIL_TEST_TO)return "configuration";
- const db=env.DB,id="launch-owner-en-v4",now=Date.now(),to=String(env.MAIL_TEST_TO).trim().toLowerCase();
+ const db=env.DB,id="launch-owner-en-v9",now=Date.now(),to=String(env.MAIL_TEST_TO).trim().toLowerCase();
  if(!/^[^\s@<>]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(to)||to.length>254)return "configuration";
  await db.prepare("CREATE TABLE IF NOT EXISTS launch_owner_rehearsal_v4(id TEXT PRIMARY KEY,state TEXT NOT NULL CHECK(state IN ('rendering','render_error','sending','accepted','review','unknown')),diagnostic TEXT NOT NULL,updated_at INTEGER NOT NULL,provider_id TEXT)").run();
+ const prior=await db.prepare("SELECT state FROM launch_owner_rehearsal_v4 WHERE id=?").bind("launch-owner-en-v4").first();
+ if(prior?.state==="accepted"||prior?.state==="sending"||prior?.state==="rendering")return "previous-rehearsal";
  const claim=await db.prepare("INSERT OR IGNORE INTO launch_owner_rehearsal_v4(id,state,diagnostic,updated_at) VALUES(?,'rendering','not-sent',?)").bind(id,now).run();
  if(Number(claim.meta?.changes)!==1)return "already-claimed";
  let pdf;
@@ -1583,13 +1585,13 @@ async function humanityEnglishLaunchRehearsal(env){
  if(Number(sending.meta?.changes)!==1)return "held";
  let state="unknown",diagnostic="network-error",providerId=null;
  try{
-  const res=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":id},redirect:"error",signal:AbortSignal.timeout(20000),body:JSON.stringify({from:sender,to:[to],subject:"The Book of Humanity - English launch document rehearsal",text:"Private owner-only English sample. Certificate, page and cover. Synthetic data; no purchase or payment. This is a single launch delivery rehearsal.",attachments:[{filename:"Humanity-TEST-launch-en.pdf",content:pdf.content}]})});
+  const res=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":id},redirect:"manual",signal:AbortSignal.timeout(20000),body:JSON.stringify({from:sender,to:[to],subject:"The Book of Humanity - English launch document rehearsal (diagnostic v9)",text:"Private owner-only English sample. Certificate, page and cover. Synthetic data; no purchase or payment. This is a separate, one-time owner-only diagnostic after the earlier unconfirmed test.",attachments:[{filename:"Humanity-TEST-launch-en-v9.pdf",content:pdf.content}]})});
   diagnostic="HTTP "+res.status;
   let data=null;try{data=await res.json()}catch{diagnostic+=" invalid-response";}
   if(res.ok&&typeof data?.id==="string"&&/^[a-zA-Z0-9-]{1,100}$/.test(data.id)){state="accepted";providerId=data.id;}
   else if(res.status>=400&&res.status<500&&res.status!==408&&res.status!==429)state="review";
   else if(res.ok)diagnostic+=" missing-confirmation";
- }catch(e){diagnostic=e?.name==="TimeoutError"||e?.name==="AbortError"?"request-timeout":"network-error";}
+ }catch(e){diagnostic=e?.name==="TimeoutError"||e?.name==="AbortError"?"request-timeout":e?.name==="TypeError"?"network-type-error":e?.name==="RangeError"?"request-range-error":"network-error";}
  await db.prepare("UPDATE launch_owner_rehearsal_v4 SET state=?,diagnostic=?,provider_id=?,updated_at=? WHERE id=? AND state='sending'").bind(state,diagnostic,providerId,Date.now(),id).run();
  return state;
 }
@@ -2468,12 +2470,15 @@ async function handleHumanityLaunchAdmin(request,env){
  ["إثبات دفعات منصات التداول — لا يزال للمراجعة",false],
  ["اختبار دورة شراء حقيقية واعتماد الإصدار المشترك — لم يكتملا",false]
  ];
- let schema=false,shared=false,editorial=false,scan=false,wallet=false,tron=false;
- let enRehearsal=null;try{enRehearsal=await env.DB.prepare("SELECT state,diagnostic FROM launch_owner_rehearsal_v4 WHERE id=?").bind("launch-owner-en-v4").first()}catch{}
+ let schema=false,shared=false,editorial=false,scan=false,wallet=false,tron=false,receiptSchema=false,recoverySchema=false;
+ let enRehearsal=null;try{enRehearsal=await env.DB.prepare("SELECT state,diagnostic FROM launch_owner_rehearsal_v4 WHERE id IN (?,?) ORDER BY CASE WHEN state='accepted' THEN 0 WHEN id='launch-owner-en-v9' THEN 1 ELSE 2 END LIMIT 1").bind("launch-owner-en-v4","launch-owner-en-v9").first()}catch{}
  checks.push(["اختبار إرسال PDF الإنجليزي للمالك — "+(enRehearsal?enRehearsal.state+" / "+enRehearsal.diagnostic:"لم يسجل بعد"),enRehearsal?.state==="accepted"]);
  try{await humanityDirectRegistrationSchema(env.DB);schema=true}catch{}
  try{await initShared(env.DB);shared=true;await initEditorial(env.DB);editorial=true;await initScan(env.DB);scan=true}catch{}
  try{wallet=await base58TronAddress(recipientHex)==="TXbk4xLduGjzcDdqg5iyVkzxrxbbA7hMV1"}catch{}
+ try{await initReceiptIntake(env.DB);receiptSchema=true}catch{}
+ try{await initRecovery(env.DB);recoverySchema=true}catch{}
+ checks.push(["جداول رفع الإيصالات الخاصة — إنشاء فقط",receiptSchema],["جداول استرجاع الوثائق — إنشاء فقط",recoverySchema]);
  tron=!!env.TRON_GRID_API_KEY;
  checks.push(["إنشاء جداول التسجيل والفواتير والتسليم الجديدة",schema],["جداول الفواتير المشتركة والمراجعة والتسليم",shared],["جداول تحرير الكتاب والتصدير",editorial],["جدول مؤشرات التسوية الدورية",scan],["مطابقة عنوان الاستقبال العام — لا يثبت السيطرة على الأموال",wallet],["مفتاح مزود قراءة شبكة TRON — وجوده فقط",tron]);
  return pilotPage('<h2>جاهزية الإطلاق — فحص الإعدادات</h2><ul>'+checks.map(([label,ok])=>'<li>'+(ok?'✓ ':'✗ ')+esc(label)+'</li>').join("")+'</ul><p>هذا فحص إعدادات، وليس اختبار دفع حقيقي أو تحققاً قانونياً. لا تغيّر مفاتيح التفعيل قبل اعتماد الشروط واختبار دورة الدفع والسحب والتسليم.</p>'+formHTML);
