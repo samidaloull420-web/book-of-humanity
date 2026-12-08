@@ -2,7 +2,7 @@
 // retrieve each solid receipt before passing its events to the settlement ledger.
 import {ADDRESS,extractSharedEvents,recordSharedEvent} from "./shared-wallet.mjs";
 const TOKEN="TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",hex64=/^[a-f0-9]{64}$/i;
-export const PAGE_LIMIT=10,WINDOW=60000,LAG=300000,OVERLAP=900000;
+export const PAGE_LIMIT=10,WINDOW=900000,LAG=300000,OVERLAP=900000;
 export function scanURL({from,to,cursor=""}){
  if(!Number.isSafeInteger(from)||!Number.isSafeInteger(to)||from<0||to<from||typeof cursor!=="string"||cursor.length>4096)throw Error("invalid scan window");
  const u=new URL("https://api.trongrid.io/v1/accounts/"+ADDRESS+"/transactions/trc20");
