@@ -1,5 +1,5 @@
 # Book of Humanity — bilingual participation terms (review draft)
-Status: NOT APPROVED FOR SALES. Publish only after merchant identity, registration, lawful payment channel, delivery deadlines, withdrawal/refund procedures and jurisdictional review are completed. Do not treat this file as legal approval.
+Status: Owner accepted pricing, delivery windows and non-delivery refund principle on 2026-12-08. NOT APPROVED FOR SALES: seller disclosures, lawful payment-channel confirmation, refund implementation, privacy specifics and independent payment attribution remain unresolved. Do not treat this file as legal approval.
 
 ## العربية
 ### طبيعة المنتج
@@ -9,7 +9,7 @@ Status: NOT APPROVED FOR SALES. Publish only after merchant identity, registrati
 ### النشر والخصوصية
 يقر المشارك بحقه في تقديم نصه، ويوافق صراحة على نشر اسم العرض والدولة والنص في الإصدار المشترك والنسخة الأصلية. الإذن غير حصري لإنتاج الكتاب ونشره وعرض النسخة الأصلية وبيعها؛ لا يشمل الاستعمال التسويقي المنفصل دون إذن مناسب. البريد الإلكتروني خاص بالتوثيق والتسليم والدعم ولا يدرج في الكتاب. ترفض التهديدات والبيانات الخاصة بالغير والمحتويات المخالفة للقانون أو حقوق النشر. تحدد مدة الاحتفاظ وإجراءات التصحيح والحذف والمراجعة قبل البيع.
 ### التسليم والدعم
-تسلّم الوثائق بعد تحقق الشراء وفق مواعيد ملزمة تعلن قبل البيع، ويعلن موعد الإصدار المشترك ومدة الوصول إليه قبل فتح الحملة. لا تحد هذه الشروط من حقوق المستهلك الإلزامية. الدعم: support@onehumanitybook.com.
+تسلّم الوثائق الشخصية خلال 24 ساعة من اعتماد الدفعة وربطها بالطلب. يصدر الكتاب المشترك خلال 30 يوماً من انتهاء الحملة (في موعد أقصاه 9 فبراير 2027 إذا انتهت في 10 يناير 2027 وفق الجدول المخطط). يعاد مبلغ الشراء عند تعذر تسليم المنتج وفق إجراءات استرداد آمنة ومعلنة، مع التحقق من صاحب الطلب ووجهة الاسترداد. مدة الوصول وإجراءات الاسترداد التنفيذية تحدد قبل البيع. لا تحد هذه الشروط من حقوق المستهلك الإلزامية. الدعم: support@onehumanitybook.com.
 
 ## English
 ### Product
@@ -19,12 +19,12 @@ The planned campaign lasts 34 UTC days (8 December 2026 through 10 January 2027 
 ### Publication and privacy
 Participants warrant their right to submit their text and expressly consent to publication of their display name, country and message in the shared edition and the original. The non-exclusive permission covers production, publication, exhibition and sale of the original; separate marketing use requires appropriate consent. Email is used for verification, delivery and support, not publication. Threats, unlawful content, third-party private data and copyright infringements are prohibited. Retention, correction, deletion and moderation procedures must be finalized before sales.
 ### Delivery and support
-Documents are delivered after verified purchase according to binding deadlines published before sales. The shared edition release date and access period must be disclosed before launch. Mandatory consumer rights remain unaffected. Support: support@onehumanitybook.com.
+Personal documents are delivered within 24 hours of payment approval and attribution to the order. The shared edition is released within 30 days after the campaign ends (no later than February 9, 2027 if the planned January 10 closing remains unchanged). The purchase amount is refundable if the product cannot be delivered, under a published safe refund process verifying the purchaser and refund destination. The access period and operational refund procedure must be finalized before sales. Mandatory consumer rights remain unaffected. Support: support@onehumanitybook.com.
 
 ## Launch items requiring factual completion
 - Registered seller identity, registration number and legally required contact disclosures; brand-first marketing without unnecessary personal exposure.
 - Confirm authorized payment channel and seller eligibility; no geographic targeting assumption is a substitute for approval.
-- Binding delivery and publication dates, moderation process, applicable refund rights and safe refund workflow.
+- Implement the owner-accepted delivery and publication deadlines; finalize access duration, moderation process, applicable refund rights and safe refund workflow.
 - Actual personal data processing, processors, retention schedule, deletion and international data transfer disclosures.
 - Actual campaign start date, supported countries and customer eligibility.
 - Final review and explicit versioned consent; never activate from this draft alone.
