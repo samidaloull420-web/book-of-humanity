@@ -1,0 +1,3 @@
+# BEAT ME: EVOLUTION
+
+Isolated static game release; no dependencies, database, API keys, payments or changes to Book of Humanity main. Deploy to a separate Cloudflare Pages project on the free plan, not the existing commerce Worker. For Git integration select production branch `beat-me-evolution`, build command `npm run build`, output directory `dist`; alternatively upload only the three files under public/ using Pages direct upload. Test production link, mobile play, share and daily challenge before promotion. No real payments, verified global leaderboard or server-side anti-cheat in this release. Do not enable paid services without owner approval. Never add secrets to this public repository.
