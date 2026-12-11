@@ -1,4 +1,5 @@
 import {bindBookReceiver} from "./book-receiver.mjs";
+import {bookReleaseState} from "./book-release.mjs";
 import {initOwnerKucoin,createOwnerKucoin,confirmOwnerKucoin} from "./owner-kucoin.mjs";
 import {initOwnerTransfer,createOwnerTransfer,confirmOwnerTransfer} from "./owner-transfer.mjs";
 import {initEditionAccess,grantEditionAccess,buyerEditionPage} from "./edition-access.mjs";
@@ -1775,7 +1776,7 @@ async function handleHumanityCommercialRegistration(request,env,action){
 
 
 // Staging only. Public registration remains closed until direct checkout, recovery and fulfillment are tested.
-function humanityDirectRegistrationApproved(env){return false;}
+function humanityDirectRegistrationApproved(env){return bookReleaseState(env).checkoutOpen;}
 async function humanityDirectRegistrationSchema(db){
  await initDirectLedger(db);
  await db.batch([
@@ -1878,7 +1879,7 @@ async function handleHumanityDirectCheckout(request,env,action){
 }
 
 // Shared recipient checkout staging. Hard closed until UI, legal, exchange evidence and live tests.
-function humanitySharedCheckoutApproved(env){return false;}
+function humanitySharedCheckoutApproved(env){return bookReleaseState(env).checkoutOpen;}
 async function handleHumanitySharedCheckout(request,env,action){
  const reply=humanityRegistrationJSON,url=new URL(request.url);
  if(url.hostname!==officialHost)return reply({error:"official-domain-required"},403);
@@ -1928,6 +1929,7 @@ async function handleHumanitySharedCheckout(request,env,action){
    // Avoid disclosing other customers' records; a submitted txid never proves payment ownership.
    for(const event of events)await recordSharedEvent(db,event,now);
    if(action==="exchange"){
+    if(!humanityExchangeReviewApproved(env))return reply({error:"exchange-checkout-closed"},503);
     const review=await submitExchangeClaim(db,{invoiceId:draft.id,txid,provider:String(form.get("provider")||""),withdrawalRef:String(form.get("withdrawal_ref")||""),now});
     return reply(review);
    }
@@ -1952,7 +1954,7 @@ function humanityRegistrationUI(env,lang,step="start",message="",status=200,draf
  }else if(step==="verify"){
   body='<h1>'+t("Verify your email","تحقق من بريدك")+'</h1><p>'+t("Enter the eight-digit code sent to your email. It expires after 15 minutes. Do not share it with anyone.","أدخل الرمز المكون من ثمانية أرقام المرسل إلى بريدك. تنتهي صلاحيته بعد 15 دقيقة. لا تشاركه مع أحد.")+'</p>'+error+'<form method="post" action="/register/verify?lang='+lang+'">'+hidden+'<label>'+t("Verification code","رمز التحقق")+'<input type="text" name="code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="one-time-code" dir="ltr" required></label>'+checkoutChallenge("commercial_verify")+'<button>'+t("Confirm email","تأكيد البريد")+'</button></form>';
  }else{
-  body='<h1>'+t("Create your personal page","أنشئ صفحتك الشخصية")+'</h1><p>'+t("Planned base price: 10–43 USDT over 34 days, increasing daily in UTC. Payment is not available until approved.","السعر الأساسي المخطط: 10–43 USDT خلال 34 يوماً بزيادة يومية بتوقيت UTC. الدفع غير متاح حتى الاعتماد.")+'</p>'+error+'<form method="post" action="/register/start?lang='+lang+'">'+hidden+'<input type="hidden" name="terms_version" value="'+esc(terms)+'"><label>'+t("Display name","اسم العرض")+'<input name="name" maxlength="100" required></label><label>'+t("Country","الدولة")+'<input name="country" maxlength="80" required></label><label>'+t("Message to humanity (up to 500 characters)","رسالتك إلى البشرية (حتى 500 حرف)")+'<textarea name="message" maxlength="500" rows="5" required></textarea></label><label>'+t("Email (not for publication)","البريد الإلكتروني (ليس للنشر)")+'<input name="email" type="email" maxlength="254" autocomplete="email" dir="ltr" required></label><details><summary>'+t("Purchase, publication and privacy terms","شروط الشراء والنشر والخصوصية")+' · '+esc(terms)+'</summary><article>'+esc(textTerms)+'</article></details><label class="check"><input name="publication" value="yes" type="checkbox" required>'+t("I have the right to submit this content and agree to publication under the stated terms.","أملك حق تقديم هذا المحتوى وأوافق على نشره وفق الشروط المبينة.")+'</label><label class="check"><input name="terms" value="yes" type="checkbox" required>'+t("I have read and accept the stated terms and privacy policy.","قرأت الشروط وسياسة الخصوصية المبينة وأوافق عليها.")+'</label>'+checkoutChallenge("commercial_start")+'<button>'+t("Send verification code","إرسال رمز التحقق")+'</button></form>';
+  body='<h1>'+t("Create your personal page","أنشئ صفحتك الشخصية")+'</h1><p>'+t("Purchase opens with an invoice. Review the exact amount and accepted payment method before sending funds.","تبدأ عملية الشراء بفاتورة. راجع المبلغ الدقيق وطريقة الدفع المقبولة قبل التحويل.")+'</p>'+error+'<form method="post" action="/register/start?lang='+lang+'">'+hidden+'<input type="hidden" name="terms_version" value="'+esc(terms)+'"><label>'+t("Display name","اسم العرض")+'<input name="name" maxlength="100" required></label><label>'+t("Country","الدولة")+'<input name="country" maxlength="80" required></label><label>'+t("Message to humanity (up to 500 characters)","رسالتك إلى البشرية (حتى 500 حرف)")+'<textarea name="message" maxlength="500" rows="5" required></textarea></label><label>'+t("Email (not for publication)","البريد الإلكتروني (ليس للنشر)")+'<input name="email" type="email" maxlength="254" autocomplete="email" dir="ltr" required></label><details><summary>'+t("Purchase, publication and privacy terms","شروط الشراء والنشر والخصوصية")+' · '+esc(terms)+'</summary><article>'+esc(textTerms)+'</article></details><label class="check"><input name="publication" value="yes" type="checkbox" required>'+t("I have the right to submit this content and agree to publication under the stated terms.","أملك حق تقديم هذا المحتوى وأوافق على نشره وفق الشروط المبينة.")+'</label><label class="check"><input name="terms" value="yes" type="checkbox" required>'+t("I have read and accept the stated terms and privacy policy.","قرأت الشروط وسياسة الخصوصية المبينة وأوافق عليها.")+'</label>'+checkoutChallenge("commercial_start")+'<button>'+t("Send verification code","إرسال رمز التحقق")+'</button></form>';
  }
  const html='<!doctype html><html lang="'+lang+'" dir="'+(ar?"rtl":"ltr")+'"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>'+t("Registration","التسجيل")+' | The Book of Humanity</title><style>*{box-sizing:border-box}body{margin:0;background:#10151e;color:#f8f1e0;font:16px/1.7 system-ui,sans-serif}main{max-width:680px;margin:auto;padding:22px}h1,a{color:#e5ca91}label{display:block;margin:14px 0}input:not([type=checkbox]),textarea{display:block;width:100%;background:#1c2533;color:white;border:1px solid #667487;border-radius:8px;padding:12px;font:inherit}button{background:#e5ca91;color:#10151e;width:100%;border:0;border-radius:8px;padding:14px;margin-top:14px;font:700 16px system-ui;cursor:pointer}.check{display:flex;align-items:flex-start;gap:10px}.check input{flex:none;margin-top:8px}details,.notice{border:1px solid #a88b56;border-radius:8px;padding:12px}article{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}b{overflow-wrap:anywhere}.cf-turnstile{margin-top:15px}</style></head><body><main><small dir="ltr">THE BOOK OF HUMANITY · FOUNDING EDITION</small><nav><a href="/">'+t("Home","الرئيسية")+'</a> · <a href="/register?lang='+lang+'">'+t("Start again","بدء التسجيل من جديد")+'</a></nav>'+body+'</main></body></html>';
  const headers=new Headers({"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY","Referrer-Policy":"same-origin","X-Robots-Tag":"noindex, nofollow","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; script-src https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"});
@@ -2011,11 +2013,11 @@ async function humanitySharedCheckoutWeb(request,env,action="view"){
   out+='<article><h2>'+t("Wallet ownership challenge","رسالة إثبات ملكية المحفظة")+'</h2><p>'+t("Sign this message only, not a transaction. Never share your recovery phrase or private key.","وقّع هذه الرسالة فقط لا معاملة مالية. لا تشارك عبارة الاسترداد أو المفتاح الخاص.")+'</p><pre dir="ltr">'+esc(data.message)+'</pre></article>'+form("prove",field("signature",t("Message signature","توقيع الرسالة"),132),t("Verify signature","تحقق من التوقيع"));
  }else if(data?.amount_usdt){
   out+='<article><p>'+t("Invoice amount","مبلغ الفاتورة")+': <b dir="ltr">'+esc(data.amount_usdt)+' USDT</b></p><p>'+t("Status","الحالة")+': '+esc(data.status)+'</p><p>'+t("Expires UTC","تنتهي بتوقيت UTC")+': '+esc(data.expires_utc)+'</p></article>';
-  if(data.payment_instructions_enabled&&data.payment_address)out+='<article><h2>'+t("Payment details","بيانات الدفع")+'</h2><p>'+t("Network: TRON (TRC20) only. Transfer the exact net invoice amount once; wallet or exchange fees are separate. Do not pay after expiry. Check the recipient address in your wallet.","الشبكة TRON (TRC20) فقط. حوّل صافي مبلغ الفاتورة المحدد مرة واحدة؛ رسوم المحفظة أو المنصة منفصلة. لا تدفع بعد انتهاء الصلاحية وتحقق من عنوان المستلم.")+'</p><p dir="ltr" style="overflow-wrap:anywhere">'+esc(data.payment_address)+'</p><p>'+t("An exchange withdrawal requires independent review before credit.","يتطلب السحب من منصة تداول مراجعة مستقلة قبل اعتماد الدفعة.")+'</p></article>';
+  if(data.payment_instructions_enabled&&data.payment_address)out+='<article><h2>'+t("Payment details","بيانات الدفع")+'</h2><p>'+t("Network: TRON (TRC20) only. Transfer the exact net invoice amount once; wallet or exchange fees are separate. Do not pay after expiry. Check the recipient address in your wallet.","الشبكة TRON (TRC20) فقط. حوّل صافي مبلغ الفاتورة المحدد مرة واحدة؛ رسوم المحفظة أو المنصة منفصلة. لا تدفع بعد انتهاء الصلاحية وتحقق من عنوان المستلم.")+'</p><p dir="ltr" style="overflow-wrap:anywhere">'+esc(data.payment_address)+'</p><p>'+t("For this release, pay only from the personal wallet you verified. Do not withdraw from an exchange.","لهذا الإصدار، ادفع فقط من المحفظة الشخصية التي وثّقتها. لا ترسل من منصة تداول.")+'</p></article>';
   if(data.status==="waiting"&&!data.wallet_verified)out+=form("challenge",field("sender",t("Personal sending wallet address","عنوان محفظة الإرسال الشخصية"),34),t("Request ownership message","طلب رسالة إثبات الملكية"));
   if(humanityReceiptIntakeApproved(env))out+='<form method="post" enctype="multipart/form-data" action="/receipt-intake?lang='+lang+'">'+field("txid",t("Transaction ID","رقم المعاملة"),64)+'<label>'+t("Exchange name (optional for personal wallets)","اسم منصة التداول (اختياري للمحافظ الشخصية)")+'<input name="provider" maxlength="40"></label><label>'+t("Exchange withdrawal reference","مرجع السحب من المنصة")+'<input name="withdrawal_ref" maxlength="128" dir="ltr"></label><label>'+t("Receipt image, JPEG or PNG, max 400 KB. Hide unrelated personal details.","صورة إيصال JPEG أو PNG بحد أقصى 400 كيلوبايت. أخفِ البيانات الشخصية غير اللازمة.")+'<input type="file" name="receipt" accept="image/png,image/jpeg" required></label>'+checkoutChallenge("receipt_intake")+'<button>'+t("Submit receipt for review","إرسال الإيصال للمراجعة")+'</button></form>';
   out+=form("confirm",field("txid",t("Transaction ID (TXID)","رقم المعاملة (TXID)"),64),t("Check existing receipt","فحص إيصال موجود"));
-  out+=form("exchange",field("txid",t("Transaction ID","رقم المعاملة"),64)+field("provider",t("Exchange name","اسم منصة التداول"),40)+field("withdrawal_ref",t("Withdrawal reference","مرجع السحب"),128),t("Request review, not automatic credit","طلب مراجعة لا اعتماد آلي"));
+  if(humanityExchangeReviewApproved(env))out+=form("exchange",field("txid",t("Transaction ID","رقم المعاملة"),64)+field("provider",t("Exchange name","اسم منصة التداول"),40)+field("withdrawal_ref",t("Withdrawal reference","مرجع السحب"),128),t("Request review, not automatic credit","طلب مراجعة لا اعتماد آلي"));
  }else if(data?.status){out+='<p>'+t("Request recorded. Refresh invoice status.","تم تسجيل الطلب. حدّث حالة الفاتورة.")+'</p>';}
  else out+=form("create",'<label>'+t("Supported decimal precision","عدد المنازل العشرية المدعومة")+'<select name="precision"><option>6</option><option>5</option><option>4</option><option>3</option><option>2</option></select></label><label><input type="checkbox" name="confirm" value="yes" required> '+t("I understand no payment is authorized yet.","أفهم أن الدفع لم يعتمد بعد.")+'</label>'+checkoutChallenge("commercial_invoice"),t("Prepare invoice","تجهيز الفاتورة"));
  out+=form("status","",t("Refresh invoice status","تحديث حالة الفاتورة"));
@@ -2257,11 +2259,12 @@ async function humanityDirectFulfillNext(env){
  return state;
 }
 
-function humanitySharedFulfillmentApproved(env){return false;}
+function humanitySharedFulfillmentApproved(env){return bookReleaseState(env).serviceOpen;}
 async function humanitySharedFulfillNext(env){
  if(!humanitySharedFulfillmentApproved(env))return "closed";
  const db=env.DB,now=Date.now();
  await initDirectLedger(db);await initShared(db);
+ await bindBookReceiver(db,env);
  await db.batch([
   db.prepare("CREATE TABLE IF NOT EXISTS shared_document_archive_v16(invoice_id TEXT PRIMARY KEY REFERENCES shared_invoices_v16(id),pdf_base64 TEXT NOT NULL,created_at INTEGER NOT NULL)"),
   db.prepare("CREATE TABLE IF NOT EXISTS shared_mail_receipts_v16(invoice_id TEXT PRIMARY KEY REFERENCES shared_invoices_v16(id),provider_id TEXT NOT NULL,observed_at INTEGER NOT NULL)"),
@@ -2301,7 +2304,7 @@ async function humanitySharedFulfillNext(env){
 }
 
 // Shared reconciliation remains hard closed until the commercial channel is approved.
-function humanitySharedReconcileApproved(env){return false;}
+function humanitySharedReconcileApproved(env){return bookReleaseState(env).serviceOpen;}
 async function humanitySharedReconcileNext(env){
  if(!humanitySharedReconcileApproved(env))return "closed";
  if(!env.DB||!env.TRON_GRID_API_KEY)return "configuration";
@@ -2373,7 +2376,7 @@ async function humanityBuyerEdition(request,env){
  }catch{return page(t("Temporarily unavailable.","غير متاح مؤقتاً."),503)}
 }
 
-function humanityDocumentRecoveryApproved(env){return false;}
+function humanityDocumentRecoveryApproved(env){return bookReleaseState(env).serviceOpen;}
 async function humanityDocumentRecovery(request,env,action="view"){
  const url=new URL(request.url),lang=url.searchParams.get("lang")==="ar"?"ar":"en",ar=lang==="ar",t=(en,a)=>esc(ar?a:en);
  const page=(body,status=200,cookie="")=>{
@@ -2682,8 +2685,7 @@ async function handleHumanityLaunchAdmin(request,env){
 function humanityCampaignInfo(request,env){
  if(new URL(request.url).hostname!==officialHost)return humanityRegistrationJSON({error:"official-domain-required"},403);
  if(!["GET","HEAD"].includes(request.method))return humanityRegistrationJSON({error:"method-not-allowed"},405);
- // No date is configured by default. An approved future schedule does not enable sales.
- const info=humanityCampaignPrice(env.HUMANITY_CAMPAIGN_START_UTC);
+ const info=bookReleaseState(env).pricing;
  const response=humanityRegistrationJSON({...info,serverUTC:new Date().toISOString()});
  return request.method==="HEAD"?new Response(null,{headers:response.headers,status:response.status}):response;
 }
@@ -2737,7 +2739,7 @@ export default {
     if (["create","challenge","prove","confirm","exchange","status"].some(action=>path==="/shared-checkout/"+action)) return humanitySharedCheckoutWeb(request,env,path.split("/").pop());
     if (path === "/checkout") return humanityCheckoutWeb(request,env);
     if (path === "/checkout/create") return humanityCheckoutWeb(request,env,"create");
-    if (path === "/register") return humanityRegistrationWeb(request,env);
+    if (path === "/register"||path==="/buy") return humanityRegistrationWeb(request,env);
     if (path === "/register/start") return humanityRegistrationWeb(request,env,"start");
     if (path === "/register/verify") return humanityRegistrationWeb(request,env,"verify");
     if (["create","challenge","prove","confirm","exchange","status"].some(action=>path==="/api/shared-checkout/"+action)) return handleHumanitySharedCheckout(request,env,path.split("/").pop());
@@ -2756,11 +2758,19 @@ export default {
         databaseReady = Number(result?.total) === 4;
       } catch { /* Keep internal errors and credentials private. */ }
       return new Response(request.method === "HEAD" ? null : JSON.stringify({
-        service: "book-of-humanity", version: "0.54", mode: "preview", checkoutEnabled: false, paymentGateway: "retired", directPaymentEnabled: false, pricing: humanityCampaignPrice(env.HUMANITY_CAMPAIGN_START_UTC), databaseReady
+        service: "book-of-humanity", version: "0.55", mode: humanitySharedCheckoutApproved(env)?"commercial":"preview", checkoutEnabled: humanitySharedCheckoutApproved(env), paymentGateway: "retired", directPaymentEnabled: false, pricing: bookReleaseState(env).pricing, databaseReady
       }), {headers: {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
     }
     if (path.startsWith("/api/")) {
       return new Response(JSON.stringify({error:"Not available during preview"}), {status:503,headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store"}});
+    }
+    if(path==="/"&&["GET","HEAD"].includes(request.method)&&humanitySharedCheckoutApproved(env)){
+      const response=await env.ASSETS.fetch(request);
+      if(request.method==="HEAD"||!response.ok)return response;
+      // Keep the free editor; the separate paid flow shows the actual price and approved terms.
+      const body=(await response.text()).replace("<main>","<main><p class=notice><a class=cta href='/buy?lang=en'>Create a paid page</a> <a class=cta href='/buy?lang=ar'>شراء صفحة شخصية</a></p>");
+      const headers=new Headers(response.headers);headers.delete("Content-Length");headers.delete("ETag");headers.set("Cache-Control","no-store");
+      return new Response(body,{status:response.status,headers});
     }
     const response = await env.ASSETS.fetch(request);
     const headers = new Headers(response.headers);

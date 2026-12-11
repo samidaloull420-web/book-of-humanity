@@ -26,3 +26,17 @@ Before release:
    for already paid orders when selling is closed. Announce only after verifying
    purchase from the ordinary visitor's entry point. Do not use the solidarity
    donation campaign or the retired provider as a fallback.
+
+## Commercial switch follow-up
+The entry point is /buy when the launch window is current, the final bilingual
+terms are configured, and the book-specific receiver, merchant evidence and
+delivery stack are separately verified. No launch flags were set in production.
+The staged initial release is for verified personal wallets only; exchange
+withdrawals are not shown as a valid payment method. Stopping new sales does
+not stop service for already-paid orders.
+
+A simulated server journey verifies email OTP, invoice issuance, signed payer
+ownership, receipt credit and submission of one branded PDF email. External
+services are fixtures in that test; it does not prove a real payment or actual
+mailbox delivery. Check the live seller details, buyer terms and provider
+behavior before opening the public payment flow.
