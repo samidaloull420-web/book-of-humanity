@@ -50,14 +50,15 @@ export async function reserveShared(db,{draftId,termsVersion,startUTC,precision,
  return await db.prepare("SELECT * FROM shared_invoices_v16 WHERE id=?").bind(draftId).first();
 }
 // Only call with a receipt independently fetched from a trusted solidified-state endpoint.
-export function extractSharedEvents(receipt,txid){
+export function extractSharedEvents(receipt,txid,receiverHex=RECIPIENT){
+ if(!hex(receiverHex,40))throw Error("invalid receipt recipient");
  if(!hex(txid,64)||!hex(receipt?.id,64)||receipt.id.toLowerCase()!==txid.toLowerCase()||!Number.isSafeInteger(receipt.blockNumber)||receipt.blockNumber<=0||!Number.isSafeInteger(receipt.blockTimeStamp)||receipt.blockTimeStamp<=0||receipt.result==="FAILED"||receipt.receipt?.result!=="SUCCESS"||!Array.isArray(receipt.log))return [];
  const out=[];
  for(let i=0;i<receipt.log.length;i++){
   const l=receipt.log[i];
   if(l?.address?.toLowerCase?.()!==CONTRACT||!Array.isArray(l.topics)||l.topics[0]?.toLowerCase?.()!==TOPIC)continue;
   if(l.topics.length!==3||!hex(l.topics[1],64)||!hex(l.topics[2],64)||!hex(l.data,64)||!/^0{24}/.test(l.topics[1])||!/^0{24}/.test(l.topics[2]))throw Error("malformed transfer");
-  if(l.topics[2].slice(24).toLowerCase()!==RECIPIENT)continue;
+  if(l.topics[2].slice(24).toLowerCase()!==receiverHex.toLowerCase())continue;
   const value=BigInt("0x"+l.data);
   if(value<=0n||value>BigInt(Number.MAX_SAFE_INTEGER))throw Error("invalid transfer amount");
   out.push({event_id:txid.toLowerCase()+":"+i,txid:txid.toLowerCase(),log_index:i,amount:Number(value),block_time:receipt.blockTimeStamp,sender_hex:l.topics[1].slice(24).toLowerCase()});
@@ -71,12 +72,13 @@ export function classifyShared(invoice,event,proof=null){
  return "candidate";
 }
 // Proof is for a single invoice and sender, not an approval or transaction signature.
-export function sharedProofMessage(invoice,challenge){
+export function sharedProofMessage(invoice,challenge,receiverAddress=ADDRESS){
+ if(!/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(receiverAddress))throw Error("invalid proof recipient");
  if(!uuid.test(invoice?.id||"")||!hex(challenge?.nonce,64)||!hex(challenge?.sender_hex,40)||!Number.isSafeInteger(challenge.expires_at)||!Number.isSafeInteger(invoice.amount)||invoice.amount<=0)throw Error("invalid challenge");
- return ["THE BOOK OF HUMANITY","Domain: https://onehumanitybook.com","Purpose: prove control of sending wallet for this invoice only. No transaction or spending authorization.","Invoice: "+invoice.id,"Sender TRON hex: 41"+challenge.sender_hex,"Recipient: "+ADDRESS,"Network: TRON (TRC20)","Exact net USDT: "+formatAmount(invoice.amount),"Nonce: "+challenge.nonce,"Expires UTC: "+new Date(challenge.expires_at).toISOString()].join("\n");
+ return ["THE BOOK OF HUMANITY","Domain: https://onehumanitybook.com","Purpose: prove control of sending wallet for this invoice only. No transaction or spending authorization.","Invoice: "+invoice.id,"Sender TRON hex: 41"+challenge.sender_hex,"Recipient: "+receiverAddress,"Network: TRON (TRC20)","Exact net USDT: "+formatAmount(invoice.amount),"Nonce: "+challenge.nonce,"Expires UTC: "+new Date(challenge.expires_at).toISOString()].join("\n");
 }
 // Caller authenticates the invoice owner before invoking these functions.
-export async function createSharedChallenge(db,invoiceId,senderHex,nonce,now=Date.now()){
+export async function createSharedChallenge(db,invoiceId,senderHex,nonce,now=Date.now(),receiverAddress=ADDRESS){
  if(!uuid.test(invoiceId||"")||!hex(senderHex,40)||!hex(nonce,64)||!Number.isSafeInteger(now))throw Error("invalid challenge");
  senderHex=senderHex.toLowerCase();nonce=nonce.toLowerCase();
  const row=await db.prepare("SELECT * FROM shared_invoices_v16 WHERE id=? AND state='waiting' AND issued_at<=? AND expires_at>?").bind(invoiceId,now,now).first();
@@ -87,14 +89,14 @@ export async function createSharedChallenge(db,invoiceId,senderHex,nonce,now=Dat
  await db.prepare("INSERT INTO shared_wallet_challenges_v16(invoice_id,nonce,sender_hex,created_at,expires_at) VALUES(?,?,?,?,?) ON CONFLICT(invoice_id) DO UPDATE SET nonce=excluded.nonce,sender_hex=excluded.sender_hex,created_at=excluded.created_at,expires_at=excluded.expires_at WHERE shared_wallet_challenges_v16.expires_at<=excluded.created_at").bind(invoiceId,nonce,senderHex,now,Math.min(now+300000,row.expires_at)).run();
  const ch=await db.prepare("SELECT * FROM shared_wallet_challenges_v16 WHERE invoice_id=?").bind(invoiceId).first();
  if(!ch||ch.sender_hex!==senderHex||ch.expires_at<=now)return null;
- return {message:sharedProofMessage(row,ch),expires_at:ch.expires_at};
+ return {message:sharedProofMessage(row,ch,receiverAddress),expires_at:ch.expires_at};
 }
-export async function verifySharedChallenge(db,invoiceId,signature,recover,hash,now=Date.now()){
+export async function verifySharedChallenge(db,invoiceId,signature,recover,hash,now=Date.now(),receiverAddress=ADDRESS){
  if(!uuid.test(invoiceId||"")||typeof signature!=="string"||!/^0x[a-f0-9]{130}$/i.test(signature)||!Number.isSafeInteger(now))return false;
  const invoice=await db.prepare("SELECT * FROM shared_invoices_v16 WHERE id=? AND state='waiting' AND expires_at>?").bind(invoiceId,now).first();
  const ch=await db.prepare("SELECT * FROM shared_wallet_challenges_v16 WHERE invoice_id=? AND created_at<=? AND expires_at>?").bind(invoiceId,now,now).first();
  if(!invoice||!ch)return false;
- const message=sharedProofMessage(invoice,ch),sender=await recover(message,signature);
+ const message=sharedProofMessage(invoice,ch,receiverAddress),sender=await recover(message,signature);
  if(sender!==ch.sender_hex)return false;
  const sigHash=await hash(signature.toLowerCase());
  if(!hex(sigHash,64))return false;

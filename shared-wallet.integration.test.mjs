@@ -267,3 +267,59 @@ test("owner KuCoin diagnostic matches net incoming amount without asserting send
  assert.equal(raw.prepare("SELECT COUNT(*) n FROM sqlite_schema WHERE name='shared_invoices_v16'").get().n,0);raw.close();
 });
 test("new exchange audit protection is installed even when legacy triggers already exist",async()=>{const {raw,db}=adapter();raw.exec("CREATE TABLE legacy_audit_fixture(id INTEGER); CREATE TRIGGER exchange_approval_no_update_v5 BEFORE UPDATE ON legacy_audit_fixture BEGIN SELECT RAISE(ABORT,'legacy'); END; CREATE TRIGGER exchange_approval_no_delete_v5 BEFORE DELETE ON legacy_audit_fixture BEGIN SELECT RAISE(ABORT,'legacy'); END;");await initDirectLedger(db);await initShared(db);await initExchangeReview(db);for(const name of ["exchange_approval_no_update_v16","exchange_approval_no_delete_v16"])assert.equal(raw.prepare("SELECT tbl_name FROM sqlite_schema WHERE type='trigger' AND name=?").get(name).tbl_name,"exchange_review_approvals_v16");assert.equal(raw.prepare("SELECT tbl_name FROM sqlite_schema WHERE type='trigger' AND name='exchange_approval_no_update_v5'").get().tbl_name,"legacy_audit_fixture");raw.close();});
+
+import {encodeBase58, getBytes, sha256} from "ethers";
+import {bindBookReceiver,readBookReceiver} from "./book-receiver.mjs";
+import worker from "./worker.mjs";
+const fixtureAddress=(n)=>{
+ const body=getBytes("0x41"+n.repeat(40));
+ return encodeBase58(Uint8Array.from([...body,...getBytes(sha256(sha256(body))).slice(0,4)]));
+};
+const commercial=(address)=>({HUMANITY_BOOK_TRON_ADDRESS:address});
+test("book receiver validates checksum and excludes the old donation address",()=>{
+ const address=fixtureAddress("2"),r=readBookReceiver(commercial(address));
+ assert.deepEqual(r,{address,hex:"2".repeat(40)});
+ for(const v of [undefined,ADDRESS,address.slice(0,-1)+(address.endsWith("1")?"2":"1"),"invalid"])assert.equal(readBookReceiver(commercial(v)),null);
+});
+test("new receiver is immutable per ledger and cannot reinterpret old orders",async()=>{
+ const {db}=adapter(), address=fixtureAddress("2");
+ await initDirectLedger(db);await initShared(db);
+ await assert.rejects(bindBookReceiver(db,{}),/unconfigured/);
+ assert.equal((await bindBookReceiver(db,commercial(address))).address,address);
+ await make(db,1);
+ assert.equal((await bindBookReceiver(db,commercial(address))).address,address);
+ await assert.rejects(bindBookReceiver(db,commercial(fixtureAddress("3"))),/mismatch/);
+ const old=adapter().db;
+ await initDirectLedger(old);await initShared(old);
+ await make(old,2);
+ await assert.rejects(bindBookReceiver(old,commercial(address)),/migration|review/);
+});
+test("new payment address drives signatures, receipt matching and scan destination",async()=>{
+ const {db}=adapter(),address=fixtureAddress("2"),sender="b".repeat(40);
+ await initDirectLedger(db);await initShared(db);
+ const receiver=await bindBookReceiver(db,commercial(address));
+ const q=await make(db,1);
+ const ch=await createSharedChallenge(db,q.id,sender,"1".repeat(64),now+100,address);
+ assert.ok(ch.message.includes("Recipient: "+address));assert.ok(!ch.message.includes(ADDRESS));
+ assert.equal(await verifySharedChallenge(db,q.id,sig,async m=>m===ch.message?sender:"",hash,now+200,address),true);
+ const tx="a".repeat(64), topic=h=>"0".repeat(24)+h;
+ const log=h=>({address:"a614f803b6fd780986a42c78ec9c7f77e6ded13c",topics:["ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",topic(sender),topic(h)],data:q.amount.toString(16).padStart(64,"0")});
+ const at=now+400, receipt={id:tx,blockNumber:1,blockTimeStamp:at,receipt:{result:"SUCCESS"},log:[log(RECIPIENT),log(receiver.hex)]};
+ assert.deepEqual(extractSharedEvents(receipt,tx,receiver.hex).map(e=>e.log_index),[1]);
+ const start=now-1000;
+ const token=(()=>{const u=new URL(scanURL({from:now,to:now+5}));return u.searchParams.get("contract_address")})();
+ const state=await scanOne(db,{receiver,start,now:now+3600000,leaseId:"a".repeat(64),fetchPage:async url=>{
+  assert.equal(new URL(url).pathname.split("/")[3],address);
+  return {success:true,data:[{type:"Transfer",transaction_id:tx,block_timestamp:at,to:address,token_info:{address:token}}]};
+ },fetchReceipt:async id=>{assert.equal(id,tx);return receipt}});
+ assert.equal(state,"window");
+ assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM shared_events_v16").first()).n,1);
+ assert.equal((await db.prepare("SELECT state FROM shared_invoices_v16 WHERE id=?").bind(q.id).first()).state,"paid");
+});
+test("a valid book receiver does not open the public checkout or expose the address alone",async()=>{
+ const address=fixtureAddress("2");
+ const p=await worker.fetch(new Request("https://onehumanitybook.com/shared-checkout"),commercial(address));
+ assert.equal(p.status,503);
+ const body=await p.text();
+ assert.match(body,/Checkout is closed/);assert.ok(!body.includes(address));
+});

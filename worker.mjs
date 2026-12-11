@@ -1,3 +1,4 @@
+import {bindBookReceiver} from "./book-receiver.mjs";
 import {initOwnerKucoin,createOwnerKucoin,confirmOwnerKucoin} from "./owner-kucoin.mjs";
 import {initOwnerTransfer,createOwnerTransfer,confirmOwnerTransfer} from "./owner-transfer.mjs";
 import {initEditionAccess,grantEditionAccess,buyerEditionPage} from "./edition-access.mjs";
@@ -1893,6 +1894,7 @@ async function handleHumanitySharedCheckout(request,env,action){
   const draft=await db.prepare("SELECT d.id FROM direct_verified_drafts_v16 d JOIN direct_reg_sessions_v16 s ON s.session_hash=d.session_hash WHERE d.session_hash=? AND s.state='verified' AND s.expires_at>=? AND d.terms_version=?").bind(sessionHash,Math.floor(now/1000),terms).first();
   if(!draft)return reply({error:"verification-required"},403);
   await initShared(db);
+  const receiver=await bindBookReceiver(db,env);
   let invoice=await db.prepare("SELECT * FROM shared_invoices_v16 WHERE id=?").bind(draft.id).first();
   if(action==="create"){
    if(form.get("confirm")!=="yes")return reply({error:"explicit-confirmation-required"},400);
@@ -1908,11 +1910,11 @@ async function handleHumanitySharedCheckout(request,env,action){
    if(!await validClaimedTronAddress(address))return reply({error:"invalid-address"},400);
    const bytes=getBytes(toBeHex(decodeBase58(address),25)),senderHex=Array.from(bytes.slice(1,21),x=>x.toString(16).padStart(2,"0")).join("");
    const nonce=Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,"0")).join("");
-   const challenge=await createSharedChallenge(db,draft.id,senderHex,nonce,now);
+   const challenge=await createSharedChallenge(db,draft.id,senderHex,nonce,now,receiver.address);
    return challenge?reply(challenge):reply({error:"challenge-unavailable"},409);
   }
   if(action==="prove"){
-   const ok=await verifySharedChallenge(db,draft.id,String(form.get("signature")||""),recoverTronSender,hashCode,now);
+   const ok=await verifySharedChallenge(db,draft.id,String(form.get("signature")||""),recoverTronSender,hashCode,now,receiver.address);
    return ok?reply({status:"wallet-verified"}):reply({error:"proof-invalid-or-used"},403);
   }
   if(action==="confirm"||action==="exchange"){
@@ -1921,7 +1923,7 @@ async function handleHumanitySharedCheckout(request,env,action){
    await db.prepare("CREATE TABLE IF NOT EXISTS shared_receipt_checks_v16(invoice_id TEXT PRIMARY KEY,last_check INTEGER NOT NULL)").run();
    const claim=await db.prepare("INSERT INTO shared_receipt_checks_v16(invoice_id,last_check) VALUES(?,?) ON CONFLICT(invoice_id) DO UPDATE SET last_check=excluded.last_check WHERE shared_receipt_checks_v16.last_check<=?").bind(draft.id,now,now-15000).run();
    if(Number(claim.meta?.changes)!==1)return reply({error:"rate-limit"},429);
-   const receipt=await fetchSolidReceipt(txid,env),events=extractSharedEvents(receipt,txid);
+   const receipt=await fetchSolidReceipt(txid,env),events=extractSharedEvents(receipt,txid,receiver.hex);
    if(events.length>100)return reply({error:"manual-review-required"},409);
    // Avoid disclosing other customers' records; a submitted txid never proves payment ownership.
    for(const event of events)await recordSharedEvent(db,event,now);
@@ -1933,7 +1935,7 @@ async function handleHumanitySharedCheckout(request,env,action){
   }else if(!["create","status"].includes(action))return reply({error:"invalid-action"},400);
   const proof=await db.prepare("SELECT 1 AS ok FROM shared_wallet_proofs_v16 WHERE invoice_id=?").bind(draft.id).first();
   const paymentReady=invoice.state==="waiting"&&invoice.expires_at>now&&humanitySharedCheckoutApproved(env)&&humanitySharedFulfillmentApproved(env)&&humanitySharedReconcileApproved(env)&&(!!proof||(humanityExchangeReviewApproved(env)&&humanityReceiptIntakeApproved(env)));
-  return reply({status:invoice.state,amount_usdt:sharedFormatAmount(invoice.amount),network:"TRC20",expires_utc:new Date(invoice.expires_at).toISOString(),wallet_verified:!!proof,exchange_review_required:!proof,payment_instructions_enabled:paymentReady,payment_address:paymentReady?await base58TronAddress(recipientHex):null});
+  return reply({status:invoice.state,amount_usdt:sharedFormatAmount(invoice.amount),network:"TRC20",expires_utc:new Date(invoice.expires_at).toISOString(),wallet_verified:!!proof,exchange_review_required:!proof,payment_instructions_enabled:paymentReady,payment_address:paymentReady?receiver.address:null});
  }catch{return reply({error:"checkout-unavailable"},503)}
 }
 
@@ -2306,7 +2308,8 @@ async function humanitySharedReconcileNext(env){
  const start=Date.parse(env.HUMANITY_CAMPAIGN_START_UTC||"");
  if(!Number.isSafeInteger(start)||start<0)return "configuration";
  await initDirectLedger(env.DB);await initShared(env.DB);
- return scanOne(env.DB,{start,leaseId:randomHex(32),fetchPage:async url=>{
+ const receiver=await bindBookReceiver(env.DB,env);
+ return scanOne(env.DB,{start,receiver,leaseId:randomHex(32),fetchPage:async url=>{
   const r=await fetch(url,{headers:{"TRON-PRO-API-KEY":env.TRON_GRID_API_KEY,"Accept":"application/json"},redirect:"error",signal:AbortSignal.timeout(10000)});
   if(!r.ok)throw Error("index-unavailable");return r.json();
  },fetchReceipt:txid=>fetchSolidReceipt(txid,env)});
@@ -2447,12 +2450,13 @@ async function humanityReceiptIntake(request,env){
   const img=new Uint8Array(await file.arrayBuffer()),mime=receiptType(img);if(!mime||file.type!==mime)return page("Use JPEG or PNG only",400);
   const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",img)),x=>x.toString(16).padStart(2,"0")).join("");
   let binary="";for(let i=0;i<img.length;i+=8192)binary+=String.fromCharCode(...img.subarray(i,i+8192));
+  const receiver=await bindBookReceiver(db,env);
   await initReceiptIntake(db);
   const result=await submitReceipt(db,{invoiceId:draft.id,txid,digest,mime,base64:btoa(binary),now});
   if(!result.serial)return page(ar?"الإيصال يحتاج مراجعة":"Receipt requires review",409);
   // Register exchange claim and inspect the confirmed chain receipt. Image alone grants nothing.
   if(provider&&withdrawalRef)await submitExchangeClaim(db,{invoiceId:draft.id,txid,provider,withdrawalRef,now});
-  try{const chain=await fetchSolidReceipt(txid,env),events=extractSharedEvents(chain,txid);if(events.length<=100)for(const event of events)await recordSharedEvent(db,event,now);}catch{}
+  try{const chain=await fetchSolidReceipt(txid,env),events=extractSharedEvents(chain,txid,receiver.hex);if(events.length<=100)for(const event of events)await recordSharedEvent(db,event,now);}catch{}
   return page((ar?"تم استلام الإيصال للمراجعة فقط. رقم المتابعة: H-":"Receipt received for review only. Tracking reference: H-")+String(result.serial).padStart(9,"0"));
  }catch{return page("Receipt service unavailable",503)}
 }
