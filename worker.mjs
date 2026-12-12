@@ -1,3 +1,4 @@
+import {bookManualTransfer} from "./book-manual-transfer.mjs";
 import {initOwnerKucoin,createOwnerKucoin,confirmOwnerKucoin} from "./owner-kucoin.mjs";
 import {initOwnerTransfer,createOwnerTransfer,confirmOwnerTransfer} from "./owner-transfer.mjs";
 import {initEditionAccess,grantEditionAccess,buyerEditionPage} from "./edition-access.mjs";
@@ -2729,6 +2730,7 @@ export default {
     if(path==="/documents/start"||path==="/documents/verify")return humanityDocumentRecovery(request,env,path.split("/").pop());
     if (path === "/exchange-review-admin") return humanityExchangeReviewAdmin(request,env);
     if (path === "/fulfillment-admin") return handleHumanityFulfillmentAdmin(request,env);
+    if (path === "/manual-transfer") return bookManualTransfer(request,env);
     if (path === "/shared-checkout") return humanitySharedCheckoutWeb(request,env);
     if (["create","challenge","prove","confirm","exchange","status"].some(action=>path==="/shared-checkout/"+action)) return humanitySharedCheckoutWeb(request,env,path.split("/").pop());
     if (path === "/checkout") return humanityCheckoutWeb(request,env);
