@@ -3,18 +3,18 @@
 import {ADDRESS,extractSharedEvents,recordSharedEvent} from "./shared-wallet.mjs";
 const TOKEN="TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",hex64=/^[a-f0-9]{64}$/i;
 export const PAGE_LIMIT=10,WINDOW=900000,LAG=300000,OVERLAP=900000;
-export function scanURL({from,to,cursor=""}){
+export function scanURL({from,to,cursor="",address=ADDRESS}){
  if(!Number.isSafeInteger(from)||!Number.isSafeInteger(to)||from<0||to<from||typeof cursor!=="string"||cursor.length>4096)throw Error("invalid scan window");
- const u=new URL("https://api.trongrid.io/v1/accounts/"+ADDRESS+"/transactions/trc20");
+ const u=new URL("https://api.trongrid.io/v1/accounts/"+encodeURIComponent(address)+"/transactions/trc20");
  for(const [k,v] of Object.entries({only_confirmed:"true",only_to:"true",contract_address:TOKEN,order_by:"block_timestamp,asc",limit:String(PAGE_LIMIT),min_timestamp:String(from),max_timestamp:String(to)}))u.searchParams.set(k,v);
  if(cursor)u.searchParams.set("fingerprint",cursor);return u.toString();
 }
-export function parseScanPage(body,window){
+export function parseScanPage(body,window,address=ADDRESS){
  if(body?.success!==true||!Array.isArray(body.data)||body.data.length>PAGE_LIMIT)throw Error("invalid index response");
  const ids=new Set();
  for(const row of body.data){
   if(!hex64.test(row?.transaction_id||"")||!Number.isSafeInteger(row.block_timestamp)||row.block_timestamp<window.from||row.block_timestamp>window.to)throw Error("invalid index entry");
-  if(row.type==="Transfer"&&row.to===ADDRESS&&row.token_info?.address===TOKEN)ids.add(row.transaction_id.toLowerCase());
+  if(row.type==="Transfer"&&row.to===address&&row.token_info?.address===TOKEN)ids.add(row.transaction_id.toLowerCase());
   else if(row.type!=="Approval")throw Error("unexpected index entry");
  }
  const next=body.meta?.fingerprint||"";
@@ -29,7 +29,7 @@ export async function initScan(db){
 // One bounded page per invocation; cursor retained on failure, no fund movement.
 // A recent overlap mitigates index delay, but does not establish completeness of
 // the provider index. Long-delay reconciliation and throughput need live validation.
-export async function scanOne(db,{start,fetchPage,fetchReceipt,now=Date.now(),leaseId}){
+export async function scanOne(db,{start,fetchPage,fetchReceipt,now=Date.now(),leaseId,receiver=null}){
  if(!Number.isSafeInteger(start)||start<0||!Number.isSafeInteger(now)||!hex64.test(leaseId||""))throw Error("invalid scan config");
  await initScan(db);
  await db.prepare("INSERT OR IGNORE INTO shared_scan_v16(id,watermark) VALUES(1,?)").bind(start).run();
@@ -44,9 +44,9 @@ export async function scanOne(db,{start,fetchPage,fetchReceipt,now=Date.now(),le
    from=Math.max(start,state.watermark-OVERLAP);to=Math.min(state.watermark+WINDOW,now-LAG);cursor="";
    await db.prepare("UPDATE shared_scan_v16 SET window_from=?,window_to=?,cursor='' WHERE id=1 AND lease_id=?").bind(from,to,leaseId).run();
   }
-  const page=parseScanPage(await fetchPage(scanURL({from,to,cursor})),{from,to,cursor});
+  const page=parseScanPage(await fetchPage(scanURL({from,to,cursor,address:receiver?.address})),{from,to,cursor},receiver?.address);
   for(const txid of page.ids){
-   const receipt=await fetchReceipt(txid),events=extractSharedEvents(receipt,txid);
+   const receipt=await fetchReceipt(txid),events=extractSharedEvents(receipt,txid,receiver?.hex);
    if(!events.length||events.length>100)throw Error("receipt not ready or oversized");
    for(const e of events)await recordSharedEvent(db,e,now);
   }
