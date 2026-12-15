@@ -1,0 +1,16 @@
+name = "first-second-2027"
+main = "src/worker.mjs"
+compatibility_date = "2026-12-01"
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/api/*"]
+[vars]
+FREE_GIFTS_ENABLED = "false"
+TURNSTILE_SITE_KEY = ""
+[[d1_databases]]
+binding = "DB"
+database_name = "first-second-2027"
+database_id = "REPLACE_WITH_NEW_D1_DATABASE_ID"
+[triggers]
+crons = ["0 3 * * *"]
