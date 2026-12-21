@@ -7,7 +7,7 @@ const int = Number.isSafeInteger;
 // No timer starts until the operator supplies the verified opening time.
 // At least 48 hours at $1. These steps are a proposal, not active pricing.
 export function previewTiers(openedAt) {
-  if (!int(openedAt) || openedAt <= 0 || openedAt >= NEW_YEAR_2027) return null;
+  if (!int(openedAt) || openedAt <= 0 || openedAt > NEW_YEAR_2027 - 2 * DAY) return null;
   const tier2 = Date.parse('2026-12-28T00:00:00+02:00');
   const tier3 = Date.parse('2026-12-31T00:00:00+02:00');
   const steps = [{ at: openedAt, cents: INTRO_CENTS }];
