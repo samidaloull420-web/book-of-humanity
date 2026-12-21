@@ -16,6 +16,7 @@ test('48-hour minimum intro and Palestine timestamps', () => {
 test('late opening skips stale tiers rather than starting above $1', () => {
   assert.deepEqual(previewTiers(local(28)), [{at:local(28),cents:100},{at:local(31),cents:200}]);
   assert.deepEqual(previewTiers(local(30)), [{at:local(30),cents:100}]);
+  assert.equal(previewTiers(local(30) + 1), null);
 });
 test('opening and end boundaries do not invent demand or prices', () => {
   assert.equal(quotePreview({openedAt:local(22), now:local(22)-1}).state,'upcoming');
