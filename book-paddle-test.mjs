@@ -15,7 +15,7 @@ const h=s=>s.replace(/[<>&"']/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quo
 const shell=(markup,javascript=false,status=200)=>new Response(
  '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Book of Humanity · test mode</title>'
  +'<style>body{max-width:680px;margin:6vh auto;padding:20px;background:#f8f5ed;color:#17211d;font:18px/1.5 system-ui}input,button{padding:10px;font:inherit;margin:8px}p{max-width:65ch}</style><main>'+markup+'</main></html>',
- {status,headers:{...safeHeader,'Content-Type':'text/html; charset=utf-8',
+ {status,headers:{...safeHeader,'Referrer-Policy':'same-origin','Content-Type':'text/html; charset=utf-8',
  'Content-Security-Policy':"default-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; style-src 'unsafe-inline';"+
  (javascript?" script-src 'self' https://cdn.paddle.com; connect-src 'self' https://*.paddle.com; frame-src https://*.paddle.com;":"")}}
 );

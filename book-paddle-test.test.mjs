@@ -28,6 +28,9 @@ test('routes are closed in production by default and on unauthorized hosts',asyn
  const r=await handleBookPaddleTest(new Request(origin+'/book-sandbox-payment.js'),env);
  assert.equal((await handleBookPaddleTest(new Request('https://onehumanitybook.com/book-sandbox-payment.js'),env)).status,404);
  assert.equal((await handleBookPaddleTest(new Request(origin+'/book-sandbox-payment.js'),{...env,BOOK_PADDLE_TEST_DB:undefined,DB:{}})).status,404);
+ const form=await handleBookPaddleTest(new Request(origin+'/book-sandbox-pilot'),env);
+ assert.equal(form.headers.get('Referrer-Policy'),'same-origin');
+ assert.equal(form.headers.get('Content-Security-Policy').includes("form-action 'self'"),true);
  assert.match(await r.text(),/Paddle.Environment.set\("sandbox"\)/);
 });
 test('unsigned and cross-origin requests are rejected before touching persistence',async()=>{
