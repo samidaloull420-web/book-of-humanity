@@ -1,6 +1,8 @@
+import {bookDraftSchema} from './book-personalization.mjs';
 import {bookSettlementMatch} from './book-paddle-sandbox.mjs';
 // Sandbox tables only. Public routes and sending remain disconnected.
 export const bookSandboxSchema=[
+ bookDraftSchema,
  'CREATE TABLE IF NOT EXISTS book_paddle_sandbox_orders(id TEXT PRIMARY KEY, cents INTEGER NOT NULL CHECK(cents IN (100,200,300)), currency TEXT NOT NULL CHECK(currency=\'USD\'), price_id TEXT NOT NULL, product_id TEXT NOT NULL, transaction_id TEXT UNIQUE, state TEXT NOT NULL DEFAULT \'new\' CHECK(state IN (\'new\',\'creating\',\'ready\',\'paid\')), CHECK((state IN (\'new\',\'creating\') AND transaction_id IS NULL) OR (state IN (\'ready\',\'paid\') AND transaction_id IS NOT NULL)))',
  'CREATE TABLE IF NOT EXISTS book_paddle_sandbox_events(event_id TEXT PRIMARY KEY, order_id TEXT UNIQUE NOT NULL REFERENCES book_paddle_sandbox_orders(id), transaction_id TEXT UNIQUE NOT NULL)',
  'CREATE TABLE IF NOT EXISTS book_paddle_sandbox_outbox(order_id TEXT PRIMARY KEY REFERENCES book_paddle_sandbox_orders(id), state TEXT NOT NULL DEFAULT \'queued\' CHECK(state=\'queued\'))'
@@ -40,3 +42,4 @@ export async function recordVerifiedBookSandboxEvent(db,verifiedEvent){
  const current=await db.prepare('SELECT state FROM book_paddle_sandbox_orders WHERE id=?').bind(o.id).first();
  return current?.state==='paid'?'already-recorded':'reconciliation-required';
 }
+

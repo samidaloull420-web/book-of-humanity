@@ -4,6 +4,8 @@ import {createHmac} from 'node:crypto';
 import {bookPaddleWebhookVerified, handleBookPaddleTest,sendTestBundle} from './book-paddle-test.mjs';
 const bytes=s=>new TextEncoder().encode(s);
 import {DatabaseSync} from 'node:sqlite';
+import {bookDraftSchema,validateBookDraft} from './book-personalization.mjs';
+import {renderBookStore} from './book-storefront.mjs';
 const origin='https://book-pilot.example.workers.dev';
 const secret='synthetic-secret-for-unit-tests';
 const now=1766085000000;
@@ -41,6 +43,8 @@ test('unsigned and cross-origin requests are rejected before touching persistenc
 
 function mailFixture(){
  const d=new DatabaseSync(':memory:');
+ d.exec(bookDraftSchema);
+ d.prepare('INSERT INTO book_paddle_sandbox_drafts VALUES(?,?,?,?,?)').run('paid-order','اسم خيالي','Palestine','رسالة خيالية للاختبار','ar');
  d.exec("CREATE TABLE book_paddle_sandbox_outbox(order_id TEXT PRIMARY KEY); INSERT INTO book_paddle_sandbox_outbox VALUES ('paid-order')");
  function prepare(sql,args=[]){return {bind:(...v)=>prepare(sql,v),run:()=>({meta:{changes:d.prepare(sql).run(...args).changes}}),first:()=>d.prepare(sql).get(...args)};}
  const db={prepare},env={BOOK_PADDLE_TEST_DB:db,MAIL_TEST_TO:'test@example.test',RESEND_API_KEY:'synthetic',BROWSER:{}};
@@ -53,7 +57,7 @@ test('render lease lost after interrupted pre-send recovery; only the succeeding
  const first=sendTestBundle(f.env,'paid-order',{from:'test@example.test',render:()=>new Promise(r=>{resolve=r})},()=>time,f.provider);
  await new Promise(r=>setImmediate(r));
  time+=120001;
- const renderer={from:'test@example.test',render:async()=>({content:'JVBERi0synthetic'})};
+ const renderer={from:'test@example.test',render:async(env,kind,lang,record)=>{assert.equal(lang,'ar');assert.equal(record.name,'اسم خيالي');assert.equal(record.message,'رسالة خيالية للاختبار');assert.equal(record.country,'Palestine');return {content:'JVBERi0synthetic'};}};
  assert.equal(await sendTestBundle(f.env,'paid-order',renderer,()=>time,f.provider),'accepted');
  resolve({content:'JVBERi0synthetic'});
  assert.equal(await first,'render-lease-lost');
@@ -70,4 +74,21 @@ test('render failure recovers; an ambiguous send remains blocked for reconciliat
  time+=1500000;
  assert.equal(await sendTestBundle(f.env,'paid-order',mail,()=>time,f.provider),'already-claimed-or-not-paid');
  assert.equal(f.sent,0);
+});
+
+
+test('personalized order draft validates unique fields and lengths; refuses invalid values',()=>{
+ const input=new URLSearchParams({name:'  مثال ',country:'',message:'رسالة\nتجريبية',lang:'ar',consent:'yes'});
+ assert.deepEqual(validateBookDraft(input),{name:'مثال',country:'',message:'رسالة\nتجريبية',lang:'ar'});
+ input.append('name','other'); assert.equal(validateBookDraft(input),null);
+ input.delete('name');input.set('name','x'.repeat(51));assert.equal(validateBookDraft(input),null);
+ input.set('name','x');input.set('message',' ');assert.equal(validateBookDraft(input),null);
+ input.set('message','Example');input.set('consent','no');assert.equal(validateBookDraft(input),null);
+});
+test('storefront is closed by default, escapes pilot access, no client-chosen price or email',()=>{
+ const closed=renderBookStore({lang:'ar',mode:'preview',purchaseOpen:true});
+ assert.match(closed,/<html lang="ar" dir="rtl">/);assert.doesNotMatch(closed,/<form/);
+ const qa=renderBookStore({mode:'sandbox',purchaseOpen:true,access:'"><test>'});
+ assert.match(qa,/action="\/book-sandbox-pilot"/);assert.match(qa,/value="&quot;&gt;&lt;test&gt;"/);assert.doesNotMatch(qa,/name="(?:price|email|amount)"/);
+ assert.doesNotMatch(renderBookStore({mode:'sandbox',purchaseOpen:true}),/<form/);
 });

@@ -1,9 +1,11 @@
+import {validateBookDraft,putSandboxDraft,getSandboxDraft} from './book-personalization.mjs';
+import {renderBookStore,BOOK_STOREFRONT_JS} from './book-storefront.mjs';
 import {createBookSandboxCheckout,validBookSandboxOrigin} from './book-paddle-sandbox.mjs';
 import {addSandboxOrder,bindSandboxTransaction,claimSandboxCreation,initBookSandboxLedger,recordVerifiedBookSandboxEvent} from './book-paddle-ledger.mjs';
 
 const PRODUCT='pro_01madfyb7djw0bagqwxy184x69';
 const PRICE='pri_01madfym6nsf0v39kdh39wvrjz';
-const CHECKOUT='/book-sandbox-payment', PILOT='/book-sandbox-pilot', HOOK='/book-sandbox-paddle-events';
+const CHECKOUT='/book-sandbox-payment', PILOT='/book-sandbox-pilot', HOOK='/book-sandbox-paddle-events', STUDIO='/book-storefront.js';
 const ascii=s=>new TextEncoder().encode(s);
 const fmt=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const tnv=/^txn_[a-z0-9]{26}$/;
@@ -68,7 +70,7 @@ export async function bookPaddleWebhookVerified(raw,signature,secret,now=Date.no
 
 const pilot=()=>shell('<h1>Book of Humanity sandbox pilot</h1><p>No real payments. Synthetic documents can go only to the configured Book test inbox.</p>'
  +'<form method="post"><label>Private test access <input name="access" type="password" required maxlength="160" autocomplete="off"></label>'
- +'<button name="action" value="create">Open US$1 sandbox order</button><button name="action" value="probe">Read-only Sandbox API diagnostic</button></form>'
+ +'<button name="action" value="studio">Open private personalized US$1 sandbox studio</button><button name="action" value="probe">Read-only Sandbox API diagnostic</button></form>'
  +'<form method="post"><label>Private test access <input name="access" type="password" required maxlength="160" autocomplete="off"></label>'
  +'<label>Test reference <input name="order" required maxlength="36"></label><button name="action" value="status">Read settlement and delivery status</button><button name="action" value="retry-delivery">Recover a pre-send interruption</button></form>');
 
@@ -86,7 +88,9 @@ export async function sendTestBundle(env,orderId,mail,now=()=>Date.now(),fetcher
  if(!claim.meta.changes)return 'already-claimed-or-not-paid';
  let pdf;
  try{
-  pdf=await mail.render(env,'bundle','en',{name:'Book Sandbox Reader',country:'',message:'This is a fictional message for a Book of Humanity checkout test.',order_ref:orderId},false);
+  const draft=await getSandboxDraft(db,orderId);
+  if(!draft)throw Error('missing immutable order draft');
+  pdf=await mail.render(env,'bundle',draft.lang,{name:draft.name,country:draft.country,message:draft.message,order_ref:orderId},false);
   if(typeof pdf?.content!=='string'||!pdf.content.startsWith('JVBERi0'))throw Error('invalid PDF');
  }catch{
   await db.prepare("UPDATE book_paddle_sandbox_mail_v2 SET state='render-failed',updated_at=? WHERE order_id=? AND claim=? AND state='rendering'").bind(now(),orderId,token).run();
@@ -110,10 +114,11 @@ export async function sendTestBundle(env,orderId,mail,now=()=>Date.now(),fetcher
 
 export async function handleBookPaddleTest(request,env,ctx,mail){
  const url=new URL(request.url);
- if(![PILOT,HOOK,CHECKOUT,CHECKOUT+'.js'].includes(url.pathname))return null;
+ if(![PILOT,HOOK,CHECKOUT,CHECKOUT+'.js',STUDIO].includes(url.pathname))return null;
  const origin=validBookSandboxOrigin(env.BOOK_PADDLE_TEST_ORIGIN);
  if(!origin||url.origin!==origin||!enabled(env))return reply('Not found',404);
  let {method}=request;
+ if(url.pathname===STUDIO&&method==='GET')return new Response(BOOK_STOREFRONT_JS,{headers:{...safeHeader,'Content-Type':'application/javascript; charset=utf-8'}});
  if(url.pathname===CHECKOUT+'.js'&&method==='GET'){
   // This token is client-side and sandbox-only. No server secret leaves the worker.
   const js='Paddle.Environment.set("sandbox"); Paddle.Initialize({token:'+JSON.stringify(env.BOOK_PADDLE_SANDBOX_CLIENT_TOKEN)+'});'
@@ -148,7 +153,7 @@ export async function handleBookPaddleTest(request,env,ctx,mail){
  if(method==='GET')return pilot();
  if(method!=='POST'||request.headers.get('Origin')!==origin||
  !/^application\/x-www-form-urlencoded(?:;|$)/i.test(request.headers.get('Content-Type')??''))return reply('Forbidden',403);
- const raw=await limitedBody(request,1024);
+ const raw=await limitedBody(request,8192);
  const fields=raw?new URLSearchParams(new TextDecoder().decode(raw)):null;
  const access=fields?.get('access')??'';
  if(access.length>160||!mail?.matches||!await mail.matches(access,env.BOOK_PADDLE_PILOT_PASS))return reply('Forbidden',403);
@@ -180,9 +185,14 @@ export async function handleBookPaddleTest(request,env,ctx,mail){
     return reply('Sandbox API read HTTP '+r.status+'; code '+code);
    }catch{return reply('Sandbox API read transport error',502)}
   }
+  if(fields.get('action')==='studio'){
+   return new Response(renderBookStore({lang:'en',mode:'sandbox',purchaseOpen:true,access}),{headers:{...safeHeader,'Referrer-Policy':'same-origin','Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; style-src 'unsafe-inline'; script-src 'self';"}});
+  }
   if(fields.get('action')!=='create')return reply('Unknown action',400);
+  const draft=validateBookDraft(fields);
+  if(!draft)return reply('Invalid or incomplete personalized test draft',400);
   const id=crypto.randomUUID(), quote={id,cents:100,currency:'USD'};
-  if(!await addSandboxOrder(db,{...quote,priceId:PRICE,productId:PRODUCT})||!await claimSandboxCreation(db,id))return reply('Unable to start test',409);
+  if(!await addSandboxOrder(db,{...quote,priceId:PRICE,productId:PRODUCT})||!await putSandboxDraft(db,id,draft)||!await claimSandboxCreation(db,id))return reply('Unable to start test',409);
   let p;
   try{p=await createBookSandboxCheckout({quote,priceByCents:{100:PRICE},apiKey:env.BOOK_PADDLE_SANDBOX_API_KEY,origin});}
   catch(e){
@@ -193,3 +203,4 @@ export async function handleBookPaddleTest(request,env,ctx,mail){
   return new Response(null,{status:303,headers:{...safeHeader,Location:origin+CHECKOUT+'?_ptxn='+p.transactionId}});
  }catch{return reply('Sandbox setup not ready',503)}
 }
+
