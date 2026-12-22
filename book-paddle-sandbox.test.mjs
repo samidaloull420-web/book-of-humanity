@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {makeBookCheckoutPayload,createBookSandboxCheckout,bookSettlementMatch,BOOK_SANDBOX_PROJECT} from './book-paddle-sandbox.mjs';
+import {makeBookCheckoutPayload,createBookSandboxCheckout,bookSettlementMatch,BOOK_SANDBOX_PROJECT,validBookSandboxOrigin} from './book-paddle-sandbox.mjs';
 const id=(s,x)=>s+'_'+x.repeat(26);
+const origin='https://book-pilot.example.workers.dev';
 const quote={id:'84cbc55d-3bf0-46ce-814f-a80f7fe3076e',cents:100,currency:'USD'};
 const priceId=id('pri','a'), productId=id('pro','b'), transactionId=id('txn','c');
 const order={...quote,priceId,productId,transactionId};
@@ -23,9 +24,9 @@ test('live key rejected before network request',async()=>{
  assert.equal(fetches,0);
 });
 test('sandbox transaction returns only bound identifiers',async()=>{
- const result=await createBookSandboxCheckout({quote,priceByCents:{100:priceId},apiKey:'pdl_sdbx_apikey_mock',
+ const result=await createBookSandboxCheckout({quote,priceByCents:{100:priceId},apiKey:'pdl_sdbx_apikey_mock',origin,
   fetcher:async(url,req)=>{assert.equal(url,'https://sandbox-api.paddle.com/transactions');
-   assert.equal(req.redirect,'error');const payload=JSON.parse(req.body);
+   assert.equal(req.redirect,'error');const payload=JSON.parse(req.body);assert.equal(payload.checkout.url,origin+'/book-sandbox-payment');
    return Response.json({data:{id:transactionId,status:'ready',currency_code:'USD',custom_data:payload.custom_data}});}
  });
  assert.deepEqual(result,{transactionId,priceId});
@@ -41,3 +42,5 @@ test('only a matching completed one-time transaction qualifies; tax does not loo
  ];
  for(const change of variations){const e=event();change(e);assert.equal(bookSettlementMatch(e,order),false);}
 });
+
+test('sandbox requires explicit isolated host',()=>{assert.equal(validBookSandboxOrigin(origin),origin);for(const wrong of [undefined,'https://onehumanitybook.com','https://midnight.onehumanitybook.com','http://book-pilot.example.workers.dev','https://book-pilot.example.workers.dev/path','https://book-pilot.example.workers.dev.evil.test'])assert.equal(validBookSandboxOrigin(wrong),null);});

@@ -3,6 +3,16 @@ const PROVIDER = 'https://sandbox-api.paddle.com/transactions';
 const idOK = (prefix, s) => typeof s === 'string' && new RegExp('^' + prefix + '_[a-z0-9]{26}$').test(s);
 const orderOK = s => typeof s === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(s);
 const centsOK = n => [100,200,300].includes(n);
+// Require an explicit dedicated test host; never infer it from a request Host header.
+export function validBookSandboxOrigin(value) {
+ if(typeof value!=='string')return null;
+ try {
+  const u=new URL(value);
+  if(u.origin!==value||u.protocol!=='https:'||u.username||u.password||u.port)return null;
+  if(u.hostname==='book-sandbox.onehumanitybook.com'||/^[a-z0-9-]+(?:\.[a-z0-9-]+)+\.workers\.dev$/.test(u.hostname))return u.origin;
+ } catch {}
+ return null;
+}
 export const BOOK_SANDBOX_PROJECT = 'book-of-humanity-usd-sandbox-v1';
 
 // Pass a price map from the server config, never from the buyer's request.
@@ -17,9 +27,10 @@ export function makeBookCheckoutPayload(quote, priceByCents) {
 
 // Use only after a storage-backed single-attempt claim. A transport or response
 // error may have created a transaction; reconcile and never blindly retry.
-export async function createBookSandboxCheckout({quote,priceByCents,apiKey,fetcher=fetch}) {
+export async function createBookSandboxCheckout({quote,priceByCents,apiKey,origin,fetcher=fetch}) {
  const payload=makeBookCheckoutPayload(quote,priceByCents);
- payload.checkout={url:'https://onehumanitybook.com/book-sandbox-payment'};
+ if(!validBookSandboxOrigin(origin))throw Error('explicit-isolated-origin-required');
+ payload.checkout={url:origin+'/book-sandbox-payment'};
  if (typeof apiKey!=='string' || !apiKey.startsWith('pdl_sdbx_apikey_')) throw Error('sandbox-key-required');
  const response=await fetcher(PROVIDER,{
   method:'POST',redirect:'error',signal:AbortSignal.timeout(12000),

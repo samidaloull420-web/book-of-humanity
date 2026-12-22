@@ -1,7 +1,6 @@
-import {createBookSandboxCheckout} from './book-paddle-sandbox.mjs';
+import {createBookSandboxCheckout,validBookSandboxOrigin} from './book-paddle-sandbox.mjs';
 import {addSandboxOrder,bindSandboxTransaction,claimSandboxCreation,initBookSandboxLedger,recordVerifiedBookSandboxEvent} from './book-paddle-ledger.mjs';
 
-const ORIGIN='https://onehumanitybook.com';
 const PRODUCT='pro_01madfyb7djw0bagqwxy184x69';
 const PRICE='pri_01madfym6nsf0v39kdh39wvrjz';
 const CHECKOUT='/book-sandbox-payment', PILOT='/book-sandbox-pilot', HOOK='/book-sandbox-paddle-events';
@@ -20,7 +19,7 @@ const shell=(markup,javascript=false,status=200)=>new Response(
  'Content-Security-Policy':"default-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; style-src 'unsafe-inline';"+
  (javascript?" script-src 'self' https://cdn.paddle.com; connect-src 'self' https://*.paddle.com; frame-src https://*.paddle.com;":"")}}
 );
-const enabled=e=>e.BOOK_PADDLE_TEST_MODE==='sandbox-only-v1'&&!!e.DB&&
+const enabled=e=>e.BOOK_PADDLE_TEST_MODE==='sandbox-only-v1'&&!!e.BOOK_PADDLE_TEST_DB&&!!validBookSandboxOrigin(e.BOOK_PADDLE_TEST_ORIGIN)&&
  /^[a-zA-Z0-9_-]{24,160}$/.test(e.BOOK_PADDLE_PILOT_PASS??'')&&
  typeof e.BOOK_PADDLE_SANDBOX_API_KEY==='string'&&e.BOOK_PADDLE_SANDBOX_API_KEY.startsWith('pdl_sdbx_apikey_')&&
  /^test_[a-zA-Z0-9_]+$/.test(e.BOOK_PADDLE_SANDBOX_CLIENT_TOKEN??'')&&
@@ -71,28 +70,33 @@ const pilot=()=>shell('<h1>Book of Humanity sandbox pilot</h1><p>No real payment
  +'<form method="post"><label>Private test access <input name="access" type="password" required maxlength="160" autocomplete="off"></label>'
  +'<button name="action" value="create">Open US$1 sandbox order</button></form>'
  +'<form method="post"><label>Private test access <input name="access" type="password" required maxlength="160" autocomplete="off"></label>'
- +'<label>Test reference <input name="order" required maxlength="36"></label><button name="action" value="status">Read settlement and delivery status</button></form>');
+ +'<label>Test reference <input name="order" required maxlength="36"></label><button name="action" value="status">Read settlement and delivery status</button><button name="action" value="retry-delivery">Recover a pre-send interruption</button></form>');
 
-async function sendTestBundle(env,orderId,mail){
- const db=env.DB;
+// Retry only rendering that never crossed the sending boundary. A timed-out
+// provider call must be reconciled in Resend, not retried with a fresh PDF.
+const RENDER_LEASE_MS=120000;
+export async function sendTestBundle(env,orderId,mail,now=()=>Date.now(),fetcher=fetch){
+ const db=env.BOOK_PADDLE_TEST_DB;
  if(!env.MAIL_TEST_TO||!env.RESEND_API_KEY||!env.BROWSER||!mail?.render||!mail?.from)return 'email-not-configured';
  const to=env.MAIL_TEST_TO.trim().toLowerCase();
  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)||to.length>250)return 'email-not-configured';
- await db.prepare("CREATE TABLE IF NOT EXISTS book_paddle_sandbox_mail(order_id TEXT PRIMARY KEY, state TEXT NOT NULL, provider_id TEXT, http_code INTEGER)").run();
- const claim=await db.prepare("INSERT OR IGNORE INTO book_paddle_sandbox_mail(order_id,state) SELECT order_id,'rendering' FROM book_paddle_sandbox_outbox WHERE order_id=?").bind(orderId).run();
- if(!claim.meta.changes)return 'already-claimed';
+ await db.prepare("CREATE TABLE IF NOT EXISTS book_paddle_sandbox_mail_v2(order_id TEXT PRIMARY KEY, state TEXT NOT NULL, claim TEXT NOT NULL, updated_at INTEGER NOT NULL, provider_id TEXT, http_code INTEGER)").run();
+ const token=crypto.randomUUID(), time=now();
+ const claim=await db.prepare("INSERT INTO book_paddle_sandbox_mail_v2(order_id,state,claim,updated_at) SELECT order_id,'rendering',?,? FROM book_paddle_sandbox_outbox WHERE order_id=? ON CONFLICT(order_id) DO UPDATE SET state='rendering',claim=excluded.claim,updated_at=excluded.updated_at WHERE book_paddle_sandbox_mail_v2.state='render-failed' OR (book_paddle_sandbox_mail_v2.state='rendering' AND book_paddle_sandbox_mail_v2.updated_at<=?)").bind(token,time,orderId,time-RENDER_LEASE_MS).run();
+ if(!claim.meta.changes)return 'already-claimed-or-not-paid';
  let pdf;
  try{
-  const name='Book Sandbox Reader';
-  pdf=await mail.render(env,'bundle','en',{name,country:'',message:'This is a fictional message for a Book of Humanity checkout test.',order_ref:orderId},false);
+  pdf=await mail.render(env,'bundle','en',{name:'Book Sandbox Reader',country:'',message:'This is a fictional message for a Book of Humanity checkout test.',order_ref:orderId},false);
+  if(typeof pdf?.content!=='string'||!pdf.content.startsWith('JVBERi0'))throw Error('invalid PDF');
  }catch{
-  await db.prepare("UPDATE book_paddle_sandbox_mail SET state='render-failed' WHERE order_id=?").bind(orderId).run();
+  await db.prepare("UPDATE book_paddle_sandbox_mail_v2 SET state='render-failed',updated_at=? WHERE order_id=? AND claim=? AND state='rendering'").bind(now(),orderId,token).run();
   return 'render-failed';
  }
- await db.prepare("UPDATE book_paddle_sandbox_mail SET state='sending' WHERE order_id=? AND state='rendering'").bind(orderId).run();
+ const sending=await db.prepare("UPDATE book_paddle_sandbox_mail_v2 SET state='sending',updated_at=? WHERE order_id=? AND claim=? AND state='rendering'").bind(now(),orderId,token).run();
+ if(!sending.meta.changes)return 'render-lease-lost';
  let state='unknown',pid=null,code=null;
  try{
-  const r=await fetch('https://api.resend.com/emails',{method:'POST',redirect:'error',signal:AbortSignal.timeout(20000),
+  const r=await fetcher('https://api.resend.com/emails',{method:'POST',redirect:'error',signal:AbortSignal.timeout(20000),
    headers:{Authorization:'Bearer '+env.RESEND_API_KEY,'Content-Type':'application/json','Idempotency-Key':'book-paddle-sandbox-'+orderId},
    body:JSON.stringify({from:mail.from,to:[to],subject:'Book of Humanity — sandbox order documents',
     text:'Test only; there was no real charge. Attached are the synthetic personalized page, certificate and cover. Test reference: '+orderId,
@@ -100,14 +104,15 @@ async function sendTestBundle(env,orderId,mail){
   code=r.status;const x=await r.json();
   if(r.ok&&idCheck.test(x?.id??'')){pid=x.id;state='accepted'}else if(r.status>=400&&r.status<500&&r.status!==408&&r.status!==429)state='rejected';
  }catch{}
- await db.prepare("UPDATE book_paddle_sandbox_mail SET state=?,provider_id=?,http_code=? WHERE order_id=? AND state='sending'").bind(state,pid,code,orderId).run();
+ await db.prepare("UPDATE book_paddle_sandbox_mail_v2 SET state=?,provider_id=?,http_code=?,updated_at=? WHERE order_id=? AND claim=? AND state='sending'").bind(state,pid,code,now(),orderId,token).run();
  return state;
 }
 
 export async function handleBookPaddleTest(request,env,ctx,mail){
  const url=new URL(request.url);
  if(![PILOT,HOOK,CHECKOUT,CHECKOUT+'.js'].includes(url.pathname))return null;
- if(url.origin!==ORIGIN||!enabled(env))return reply('Not found',404);
+ const origin=validBookSandboxOrigin(env.BOOK_PADDLE_TEST_ORIGIN);
+ if(!origin||url.origin!==origin||!enabled(env))return reply('Not found',404);
  let {method}=request;
  if(url.pathname===CHECKOUT+'.js'&&method==='GET'){
   // This token is client-side and sandbox-only. No server secret leaves the worker.
@@ -118,7 +123,7 @@ export async function handleBookPaddleTest(request,env,ctx,mail){
  if(url.pathname===CHECKOUT&&method==='GET'){
   const tx=url.searchParams.get('_ptxn')??'';
   if(!tnv.test(tx))return reply('No matching test order',404);
-  const o=await env.DB.prepare("SELECT id FROM book_paddle_sandbox_orders WHERE transaction_id=? AND state='ready'").bind(tx).first();
+  const o=await env.BOOK_PADDLE_TEST_DB.prepare("SELECT id FROM book_paddle_sandbox_orders WHERE transaction_id=? AND state='ready'").bind(tx).first();
   if(!o)return reply('No matching test order',404);
   return shell('<h1>US$1 test payment</h1><p>Sandbox only. Use only a Paddle test card. This does not open public book sales.</p><p>Reference: '+h(o.id)+'</p>'
     +'<button type="button" data-transaction="'+h(tx)+'">Open test checkout</button>'
@@ -131,8 +136,8 @@ export async function handleBookPaddleTest(request,env,ctx,mail){
   let event;try{event=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));}catch{return reply('Invalid JSON',400)}
   if(event?.event_type!=='transaction.completed')return reply('Ignored');
   try{
-   await initBookSandboxLedger(env.DB);
-   const status=await recordVerifiedBookSandboxEvent(env.DB,event);
+   await initBookSandboxLedger(env.BOOK_PADDLE_TEST_DB);
+   const status=await recordVerifiedBookSandboxEvent(env.BOOK_PADDLE_TEST_DB,event);
    if(status==='queued'&&ctx?.waitUntil){
     ctx.waitUntil(sendTestBundle(env,event.data.custom_data.order_id,mail).catch(()=>{}));
    }
@@ -141,31 +146,36 @@ export async function handleBookPaddleTest(request,env,ctx,mail){
  }
  if(url.pathname!==PILOT)return reply('Method not allowed',405);
  if(method==='GET')return pilot();
- if(method!=='POST'||request.headers.get('Origin')!==ORIGIN||
+ if(method!=='POST'||request.headers.get('Origin')!==origin||
  !/^application\/x-www-form-urlencoded(?:;|$)/i.test(request.headers.get('Content-Type')??''))return reply('Forbidden',403);
  const raw=await limitedBody(request,1024);
  const fields=raw?new URLSearchParams(new TextDecoder().decode(raw)):null;
  const access=fields?.get('access')??'';
  if(access.length>160||!mail?.matches||!await mail.matches(access,env.BOOK_PADDLE_PILOT_PASS))return reply('Forbidden',403);
  try{
-  const db=env.DB;
+  const db=env.BOOK_PADDLE_TEST_DB;
   await initBookSandboxLedger(db);
-  if(fields.get('action')==='status'){
+  if(['status','retry-delivery'].includes(fields.get('action'))){
    const id=fields.get('order')??'';
    if(!fmt.test(id))return reply('Invalid reference',400);
    const row=await db.prepare('SELECT state FROM book_paddle_sandbox_orders WHERE id=?').bind(id).first();
    if(!row)return reply('Not found',404);
-   const table=await db.prepare("SELECT 1 ok FROM sqlite_schema WHERE type='table' AND name='book_paddle_sandbox_mail'").first();
-   const delivery=table?await db.prepare('SELECT state,provider_id FROM book_paddle_sandbox_mail WHERE order_id=?').bind(id).first():null;
+   if(fields.get('action')==='retry-delivery'){
+    if(row.state!=='paid')return reply('Not settled',409);
+    const result=await sendTestBundle(env,id,mail);
+    return reply('Recovery: '+result);
+   }
+   const table=await db.prepare("SELECT 1 ok FROM sqlite_schema WHERE type='table' AND name='book_paddle_sandbox_mail_v2'").first();
+   const delivery=table?await db.prepare('SELECT state,provider_id FROM book_paddle_sandbox_mail_v2 WHERE order_id=?').bind(id).first():null;
    return reply('Sandbox order: '+row.state+'; delivery: '+(delivery?.state??'not-sent')+(delivery?.provider_id?'; delivery reference: '+delivery.provider_id:''));
   }
   if(fields.get('action')!=='create')return reply('Unknown action',400);
   const id=crypto.randomUUID(), quote={id,cents:100,currency:'USD'};
   if(!await addSandboxOrder(db,{...quote,priceId:PRICE,productId:PRODUCT})||!await claimSandboxCreation(db,id))return reply('Unable to start test',409);
   let p;
-  try{p=await createBookSandboxCheckout({quote,priceByCents:{100:PRICE},apiKey:env.BOOK_PADDLE_SANDBOX_API_KEY});}
+  try{p=await createBookSandboxCheckout({quote,priceByCents:{100:PRICE},apiKey:env.BOOK_PADDLE_SANDBOX_API_KEY,origin});}
   catch{return reply('Provider response needs reconciliation; do not blindly retry. Test reference: '+id,502)}
   if(!await bindSandboxTransaction(db,{id,...p}))return reply('Binding failed; reconcile test reference: '+id,409);
-  return new Response(null,{status:303,headers:{...safeHeader,Location:ORIGIN+CHECKOUT+'?_ptxn='+p.transactionId}});
+  return new Response(null,{status:303,headers:{...safeHeader,Location:origin+CHECKOUT+'?_ptxn='+p.transactionId}});
  }catch{return reply('Sandbox setup not ready',503)}
 }

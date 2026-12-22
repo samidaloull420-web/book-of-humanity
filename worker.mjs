@@ -2689,6 +2689,7 @@ function humanityCampaignInfo(request,env){
 // Initial service layer. Sales and data collection stay disabled.
 export default {
   async scheduled(controller,env,ctx){
+    if(env.BOOK_PADDLE_TEST_MODE==='sandbox-only-v1')return;
     ctx.waitUntil((async()=>{try{await humanityEnglishLaunchRehearsal(env)}catch{};try{await humanityReceiptAlertNext(env)}catch{};try{await humanityReconcileOne(env)}catch{};try{if(humanityFulfillmentApproved(env))await humanityFulfillNext(env)}catch{};try{if(humanityDirectFulfillmentApproved(env))await humanityDirectFulfillNext(env)}catch{};try{if(humanitySharedReconcileApproved(env))await humanitySharedReconcileNext(env)}catch{};try{if(humanitySharedFulfillmentApproved(env))await humanitySharedFulfillNext(env)}catch{}})());
   },
   async fetch(request, env, ctx) {
@@ -2697,6 +2698,7 @@ export default {
       const test = await handleBookPaddleTest(request,env,ctx,{render:humanityBrowserPDF,from:sender,matches:tokenMatches});
       if(test) return test;
     }
+    if(env.BOOK_PADDLE_TEST_MODE==='sandbox-only-v1')return new Response('Isolated test only',{status:404});
     if (["/api/mail-test","/api/registration-test","/api/official-mail-test"].includes(path)) return new Response("Completed test retired",{status:410});
     if (path === "/join-test") return new Response("Completed registration pilot retired",{status:410});
     if (path === "/checkout-test") return joinPilot(request,env);
