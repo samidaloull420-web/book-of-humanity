@@ -16,5 +16,8 @@
   ],
   "browser": {
     "binding": "BROWSER"
-  }
+  },
+  "compatibility_flags": [
+    "fetch_redirect_error"
+  ]
 }
