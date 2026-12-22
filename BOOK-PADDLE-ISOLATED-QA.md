@@ -1,0 +1,5 @@
+# Book Paddle QA (sandbox only)
+
+Deploy exclusively this branch to `book-paddle-sandbox-qa`, not the production Book worker. Its wrangler.json points to the separate empty QA D1, explicitly selects sandbox-only mode, and has no custom routes, asset exposure, cron or production database binding. Verify the build runs `npm run test:all` and the deployed version matches this branch; disabled routes must return 404 when secrets are not configured.
+
+Only configure test credentials and a project test inbox using secret settings, never this repository. Required: BOOK_PADDLE_PILOT_PASS, BOOK_PADDLE_SANDBOX_API_KEY, BOOK_PADDLE_SANDBOX_CLIENT_TOKEN, BOOK_PADDLE_SANDBOX_WEBHOOK_SECRET, RESEND_API_KEY, MAIL_TEST_TO. Do not reuse existing live API credentials. One synthetic payment, sandbox only, verify transaction.completed signature, exact price and order, one paid record, PDF page and certificate opened in inbox. Verify pre-send recovery without duplicate sends; reconcile ambiguous sends instead of repeating them. Keep public purchasing disabled until the separate approved production release and genuine no-charge checkout verification.
