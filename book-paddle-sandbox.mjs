@@ -32,12 +32,19 @@ export async function createBookSandboxCheckout({quote,priceByCents,apiKey,origi
  if(!validBookSandboxOrigin(origin))throw Error('explicit-isolated-origin-required');
  payload.checkout={url:origin+'/book-sandbox-payment'};
  if (typeof apiKey!=='string' || !apiKey.startsWith('pdl_sdbx_apikey_')) throw Error('sandbox-key-required');
- const response=await fetcher(PROVIDER,{
+ let response;
+ try{response=await fetcher(PROVIDER,{
   method:'POST',redirect:'error',signal:AbortSignal.timeout(12000),
   headers:{authorization:'Bearer '+apiKey,'content-type':'application/json','paddle-version':'1'},
   body:JSON.stringify(payload)
- });
- if (!response.ok) throw Error('sandbox-checkout-reconciliation-required');
+ });}catch{throw Error('sandbox-transport-error')}
+ if (!response.ok) {
+  // Report only bounded machine error code and HTTP status to authenticated pilot.
+  // Never expose provider details, request headers, secret, customer data, or body.
+  let code='unclassified';
+  try { const error=(await response.json())?.error?.code; if(typeof error==='string'&&/^[a-z0-9_]{1,80}$/.test(error))code=error; } catch {}
+  throw Error('sandbox-http-'+response.status+'-'+code);
+ }
  const t=(await response.json())?.data;
  if (!idOK('txn',t?.id)|| t.custom_data?.project!==BOOK_SANDBOX_PROJECT ||t.custom_data?.order_id!==quote.id ||
   t.currency_code!=='USD'||!['draft','ready'].includes(t.status)) throw Error('sandbox-checkout-reconciliation-required');

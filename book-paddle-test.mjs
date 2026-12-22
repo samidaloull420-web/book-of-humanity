@@ -68,7 +68,7 @@ export async function bookPaddleWebhookVerified(raw,signature,secret,now=Date.no
 
 const pilot=()=>shell('<h1>Book of Humanity sandbox pilot</h1><p>No real payments. Synthetic documents can go only to the configured Book test inbox.</p>'
  +'<form method="post"><label>Private test access <input name="access" type="password" required maxlength="160" autocomplete="off"></label>'
- +'<button name="action" value="create">Open US$1 sandbox order</button></form>'
+ +'<button name="action" value="create">Open US$1 sandbox order</button><button name="action" value="probe">Read-only Sandbox API diagnostic</button></form>'
  +'<form method="post"><label>Private test access <input name="access" type="password" required maxlength="160" autocomplete="off"></label>'
  +'<label>Test reference <input name="order" required maxlength="36"></label><button name="action" value="status">Read settlement and delivery status</button><button name="action" value="retry-delivery">Recover a pre-send interruption</button></form>');
 
@@ -169,12 +169,26 @@ export async function handleBookPaddleTest(request,env,ctx,mail){
    const delivery=table?await db.prepare('SELECT state,provider_id FROM book_paddle_sandbox_mail_v2 WHERE order_id=?').bind(id).first():null;
    return reply('Sandbox order: '+row.state+'; delivery: '+(delivery?.state??'not-sent')+(delivery?.provider_id?'; delivery reference: '+delivery.provider_id:''));
   }
+  if(fields.get('action')==='probe'){
+   // Authentication and same-origin form checks above; read only. No API body or PII leaves worker.
+   try{
+    const r=await fetch('https://sandbox-api.paddle.com/transactions?per_page=1',{
+     method:'GET',redirect:'error',signal:AbortSignal.timeout(12000),
+     headers:{Authorization:'Bearer '+env.BOOK_PADDLE_SANDBOX_API_KEY,'Paddle-Version':'1'}
+    });
+    let code='none';if(!r.ok){try{const c=(await r.json())?.error?.code;if(typeof c==='string'&&/^[a-z0-9_]{1,80}$/.test(c))code=c;}catch{}}
+    return reply('Sandbox API read HTTP '+r.status+'; code '+code);
+   }catch{return reply('Sandbox API read transport error',502)}
+  }
   if(fields.get('action')!=='create')return reply('Unknown action',400);
   const id=crypto.randomUUID(), quote={id,cents:100,currency:'USD'};
   if(!await addSandboxOrder(db,{...quote,priceId:PRICE,productId:PRODUCT})||!await claimSandboxCreation(db,id))return reply('Unable to start test',409);
   let p;
   try{p=await createBookSandboxCheckout({quote,priceByCents:{100:PRICE},apiKey:env.BOOK_PADDLE_SANDBOX_API_KEY,origin});}
-  catch{return reply('Provider response needs reconciliation; do not blindly retry. Test reference: '+id,502)}
+  catch(e){
+   const code=/^sandbox-(?:http-\\d{3}-[a-z0-9_]{1,80}|transport-error)$/.test(e?.message??'')?e.message:'sandbox-response-needs-reconciliation';
+   return reply('Provider response needs reconciliation; do not blindly retry. Code: '+code+'; Test reference: '+id,502)
+  }
   if(!await bindSandboxTransaction(db,{id,...p}))return reply('Binding failed; reconcile test reference: '+id,409);
   return new Response(null,{status:303,headers:{...safeHeader,Location:origin+CHECKOUT+'?_ptxn='+p.transactionId}});
  }catch{return reply('Sandbox setup not ready',503)}

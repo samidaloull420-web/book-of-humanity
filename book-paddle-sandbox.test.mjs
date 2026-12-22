@@ -44,3 +44,5 @@ test('only a matching completed one-time transaction qualifies; tax does not loo
 });
 
 test('sandbox requires explicit isolated host',()=>{assert.equal(validBookSandboxOrigin(origin),origin);for(const wrong of [undefined,'https://onehumanitybook.com','https://midnight.onehumanitybook.com','http://book-pilot.example.workers.dev','https://book-pilot.example.workers.dev/path','https://book-pilot.example.workers.dev.evil.test'])assert.equal(validBookSandboxOrigin(wrong),null);});
+
+test('diagnostic returns sanitized provider code, not secret or body', async()=>{await assert.rejects(createBookSandboxCheckout({quote,priceByCents:{100:priceId},apiKey:'pdl_sdbx_apikey_mock',origin,fetcher:async()=>Response.json({error:{code:'transaction_default_checkout_url_not_set',detail:'private data'}},{status:400})}),/sandbox-http-400-transaction_default_checkout_url_not_set/);});
