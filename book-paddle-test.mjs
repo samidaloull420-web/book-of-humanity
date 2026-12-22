@@ -5,7 +5,7 @@ import {addSandboxOrder,bindSandboxTransaction,claimSandboxCreation,initBookSand
 
 const PRODUCT='pro_01madfyb7djw0bagqwxy184x69';
 const PRICE='pri_01madfym6nsf0v39kdh39wvrjz';
-const CHECKOUT='/book-sandbox-payment', PILOT='/book-sandbox-pilot', HOOK='/book-sandbox-paddle-events', STUDIO='/book-storefront.js';
+const CHECKOUT='/book-sandbox-payment', PILOT='/book-sandbox-pilot', HOOK='/book-sandbox-paddle-events', STUDIO='/book-sandbox-storefront.js';
 const ascii=s=>new TextEncoder().encode(s);
 const fmt=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const tnv=/^txn_[a-z0-9]{26}$/;

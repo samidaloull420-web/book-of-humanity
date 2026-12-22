@@ -89,6 +89,6 @@ test('storefront is closed by default, escapes pilot access, no client-chosen pr
  const closed=renderBookStore({lang:'ar',mode:'preview',purchaseOpen:true});
  assert.match(closed,/<html lang="ar" dir="rtl">/);assert.doesNotMatch(closed,/<form/);
  const qa=renderBookStore({mode:'sandbox',purchaseOpen:true,access:'"><test>'});
- assert.match(qa,/action="\/book-sandbox-pilot"/);assert.match(qa,/value="&quot;&gt;&lt;test&gt;"/);assert.doesNotMatch(qa,/name="(?:price|email|amount)"/);
+ assert.match(qa,/src="\/book-sandbox-storefront\.js"/);assert.match(qa,/action="\/book-sandbox-pilot"/);assert.match(qa,/value="&quot;&gt;&lt;test&gt;"/);assert.doesNotMatch(qa,/name="(?:price|email|amount)"/);
  assert.doesNotMatch(renderBookStore({mode:'sandbox',purchaseOpen:true}),/<form/);
 });
