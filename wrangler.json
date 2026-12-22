@@ -1,26 +1,20 @@
 {
-  "name": "book-of-humanity",
+  "name": "book-paddle-sandbox-qa",
   "main": "worker.mjs",
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
-  "assets": {
-    "directory": "./dist",
-    "binding": "ASSETS",
-    "run_worker_first": true
+  "vars": {
+    "BOOK_PADDLE_TEST_MODE": "sandbox-only-v1",
+    "BOOK_PADDLE_TEST_ORIGIN": "https://book-paddle-sandbox-qa.samidaloull420.workers.dev"
   },
   "d1_databases": [
     {
-      "binding": "DB",
-      "database_name": "humanity-db",
-      "database_id": "e4174c25-0a46-462b-a52b-09c2f39287c9"
+      "binding": "BOOK_PADDLE_TEST_DB",
+      "database_name": "book-paddle-sandbox-qa",
+      "database_id": "165a1a56-fbd1-40db-b5db-9f859ba86dd6"
     }
   ],
   "browser": {
     "binding": "BROWSER"
-  },
-  "triggers": {
-    "crons": [
-      "* * * * *"
-    ]
   }
 }
