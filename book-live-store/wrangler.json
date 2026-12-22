@@ -1,0 +1,17 @@
+{
+  "$schema": "https://developers.cloudflare.com/workers/wrangler/configuration/",
+  "name": "book-paddle-live-store",
+  "main": "book-paddle-live.mjs",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["fetch_redirect_error"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    {"pattern": "onehumanitybook.com/book-store*", "zone_name": "onehumanitybook.com"},
+    {"pattern": "onehumanitybook.com/book-checkout*", "zone_name": "onehumanitybook.com"},
+    {"pattern": "onehumanitybook.com/book-paddle-live/*", "zone_name": "onehumanitybook.com"}
+  ],
+  "d1_databases": [{"binding":"BOOK_PADDLE_LIVE_DB","database_name":"book-paddle-live-orders","database_id":"139fafa6-09e2-4dc2-bfa5-a4fdc3f8c104"}],
+  "browser":{"binding":"BROWSER"},
+  "triggers":{"crons":["*/5 * * * *"]}
+}
