@@ -1,3 +1,4 @@
+import {handleBookPaddleTest} from "./book-paddle-test.mjs";
 import {bookManualTransfer} from "./book-manual-transfer.mjs";
 import {initOwnerKucoin,createOwnerKucoin,confirmOwnerKucoin} from "./owner-kucoin.mjs";
 import {initOwnerTransfer,createOwnerTransfer,confirmOwnerTransfer} from "./owner-transfer.mjs";
@@ -2690,8 +2691,12 @@ export default {
   async scheduled(controller,env,ctx){
     ctx.waitUntil((async()=>{try{await humanityEnglishLaunchRehearsal(env)}catch{};try{await humanityReceiptAlertNext(env)}catch{};try{await humanityReconcileOne(env)}catch{};try{if(humanityFulfillmentApproved(env))await humanityFulfillNext(env)}catch{};try{if(humanityDirectFulfillmentApproved(env))await humanityDirectFulfillNext(env)}catch{};try{if(humanitySharedReconcileApproved(env))await humanitySharedReconcileNext(env)}catch{};try{if(humanitySharedFulfillmentApproved(env))await humanitySharedFulfillNext(env)}catch{}})());
   },
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
+    if (path.startsWith("/book-sandbox-")) {
+      const test = await handleBookPaddleTest(request,env,ctx,{render:humanityBrowserPDF,from:sender,matches:tokenMatches});
+      if(test) return test;
+    }
     if (["/api/mail-test","/api/registration-test","/api/official-mail-test"].includes(path)) return new Response("Completed test retired",{status:410});
     if (path === "/join-test") return new Response("Completed registration pilot retired",{status:410});
     if (path === "/checkout-test") return joinPilot(request,env);
